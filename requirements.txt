@@ -1,5 +1,7 @@
 # Runtime dependencies, pinned so the environment is reproducible.
 # Verified on Windows 11 with Python 3.14.2, CPU only, and on Linux (aarch64/x86_64).
+# On 64-bit ARM the wheels exist for CPython 3.12 and 3.13; PySide6 6.12 needs
+# glibc 2.39, so Raspberry Pi OS Trixie is the supported deployment.
 
 insightface==2.1
 # Windows: the DirectML build runs the models on any DirectX 12 GPU (AMD, Intel,

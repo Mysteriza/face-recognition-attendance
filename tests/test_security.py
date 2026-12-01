@@ -131,9 +131,9 @@ class ConfigGuardTests(unittest.TestCase):
         with self.assertRaises(ConfigError):
             build_config({"logging": {"level": "verbose"}})
 
-    def test_ui_style_is_validated(self) -> None:
+    def test_ui_title_must_not_be_empty(self) -> None:
         with self.assertRaises(ConfigError):
-            build_config({"ui": {"style": "neon"}})
+            build_config({"ui": {"window_title": ""}})
 
     def test_registration_sample_count_is_bounded(self) -> None:
         with self.assertRaises(ConfigError):

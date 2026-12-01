@@ -2,9 +2,9 @@
 
 Design notes:
 
-* Embeddings and full names are encrypted with AES-GCM before they are written (see
-  `src/crypto.py`). Without a cipher the database stays in plain text, which is only
-  used by tests and by an explicit configuration.
+* Embeddings, full names, attendance notes, and the admin PIN hash are encrypted with
+  AES-GCM before they are written (see `src/crypto.py`). Without a cipher the database
+  stays in plain text, which is only used by tests and by an explicit configuration.
 * ``schema_meta`` records the embedding dimension, the recognition model signature,
   the id sequence, and the encryption mode. Two different model packs can produce
   512-dimensional vectors that are not comparable, so a dimension check alone would
@@ -41,7 +41,7 @@ from .similarity import IdentityRecord
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 5
 ENCRYPTION_MODE = "aesgcm:v1"
 
 _EMPLOYEE_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
@@ -88,6 +88,12 @@ _SCHEMA_STATEMENTS = (
         sightings   INTEGER NOT NULL DEFAULT 1,
         status      TEXT    NOT NULL,
         source      TEXT    NOT NULL DEFAULT 'recognition',
+        check_in_at            TEXT,
+        check_out_at           TEXT,
+        required_check_out_at  TEXT,
+        late_minutes           INTEGER NOT NULL DEFAULT 0,
+        note                   TEXT    NOT NULL DEFAULT '',
+        checkout_override      INTEGER NOT NULL DEFAULT 0,
         UNIQUE (employee_pk, work_date)
     )
     """,
@@ -98,6 +104,19 @@ _SCHEMA_STATEMENTS = (
         at     TEXT NOT NULL,
         action TEXT NOT NULL,
         detail TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS admin_credentials (
+        id              INTEGER PRIMARY KEY CHECK (id = 1),
+        pin_hash        BLOB    NOT NULL,
+        salt            BLOB    NOT NULL,
+        scrypt_n        INTEGER NOT NULL,
+        scrypt_r        INTEGER NOT NULL,
+        scrypt_p        INTEGER NOT NULL,
+        failed_attempts INTEGER NOT NULL DEFAULT 0,
+        locked_until    REAL,
+        updated_at      TEXT    NOT NULL
     )
     """,
 )
@@ -165,6 +184,13 @@ def _embedding_context(employee_id: str) -> str:
     return f"face_embeddings:{employee_id}"
 
 
+def _note_context(employee_id: str, work_date: str) -> str:
+    return f"attendance:{employee_id}:{work_date}:note"
+
+
+_ADMIN_PIN_CONTEXT = "admin:pin"
+
+
 @dataclass(frozen=True)
 class FaceSample:
     """One embedding plus the conditions it was captured under."""
@@ -221,13 +247,36 @@ class AttendanceEntry:
     sightings: int
     status: str
     source: str
+    check_in_at: str | None = None
+    check_out_at: str | None = None
+    required_check_out_at: str | None = None
+    late_minutes: int = 0
+    note: str = ""
+    checkout_override: bool = False
+
+    @property
+    def check_in_time(self) -> str:
+        value = self.check_in_at or self.first_seen
+        return value[11:16]
+
+    @property
+    def check_out_time(self) -> str:
+        return self.check_out_at[11:16] if self.check_out_at else ""
+
+    @property
+    def required_check_out_time(self) -> str:
+        if not self.required_check_out_at:
+            return ""
+        return self.required_check_out_at[11:16]
 
     @property
     def summary(self) -> str:
+        checkout = self.check_out_time or "open"
+        required = self.required_check_out_time or "-"
         return (
             f"{self.employee_id:<8} {self.full_name[:26]:<26} {self.work_date} "
-            f"in {self.first_seen[11:19]}  last {self.last_seen[11:19]}  "
-            f"{self.status:<8} {self.sightings:>4} sighting(s)"
+            f"in {self.check_in_time}  out {checkout:<8} due {required:<8} "
+            f"{self.status:<8} late {self.late_minutes:>3} min"
         )
 
 
@@ -237,6 +286,19 @@ class AttendanceMark:
 
     entry: AttendanceEntry
     created: bool
+
+
+@dataclass(frozen=True)
+class AdminPinRecord:
+    """The stored PIN material, decrypted for verification only."""
+
+    pin_hash: bytes
+    salt: bytes
+    scrypt_n: int
+    scrypt_r: int
+    scrypt_p: int
+    failed_attempts: int
+    locked_until: float | None
 
 
 class FaceDatabase:
@@ -425,6 +487,8 @@ class FaceDatabase:
                 )
             logger.info("Added the 'active' column to employees.")
 
+        self._migrate_attendance_columns()
+
         recorded = self._meta("encryption")
         if recorded == ENCRYPTION_MODE:
             if self._cipher is None:
@@ -440,6 +504,41 @@ class FaceDatabase:
             return
         self._encrypt_existing_rows()
 
+    def _migrate_attendance_columns(self) -> None:
+        """Add the explicit check-in/out columns and backfill legacy rows."""
+        columns = {
+            str(row["name"])
+            for row in self._connection.execute("PRAGMA table_info(attendance)").fetchall()
+        }
+        additions = (
+            ("check_in_at", "TEXT"),
+            ("check_out_at", "TEXT"),
+            ("required_check_out_at", "TEXT"),
+            ("late_minutes", "INTEGER NOT NULL DEFAULT 0"),
+            ("note", "TEXT NOT NULL DEFAULT ''"),
+            ("checkout_override", "INTEGER NOT NULL DEFAULT 0"),
+        )
+        missing = [(name, ddl) for name, ddl in additions if name not in columns]
+        if not missing:
+            return
+        with self._connection:
+            for name, ddl in missing:
+                self._connection.execute(f"ALTER TABLE attendance ADD COLUMN {name} {ddl}")
+            self._connection.execute(
+                "UPDATE attendance SET check_in_at = first_seen "
+                "WHERE check_in_at IS NULL OR check_in_at = ''"
+            )
+        logger.info("Added %d attendance column(s) and backfilled check-in times.", len(missing))
+
+    def _employee_pk(self, employee_id: str) -> int:
+        cleaned_id = validate_employee_id(employee_id)
+        row = self._connection.execute(
+            "SELECT id FROM employees WHERE employee_id = ?", (cleaned_id,)
+        ).fetchone()
+        if row is None:
+            raise EmployeeNotFoundError(f"ID {cleaned_id!r} is not registered.")
+        return int(row["id"])
+
     def _encrypt_existing_rows(self) -> None:
         """Encrypt rows written by an older plain-text version."""
         cipher = self._cipher
@@ -452,7 +551,14 @@ class FaceDatabase:
             "SELECT face_embeddings.id, employees.employee_id, face_embeddings.embedding "
             "FROM face_embeddings JOIN employees ON employees.id = face_embeddings.employee_pk"
         ).fetchall()
-        if not rows and not sample_rows:
+        note_rows = self._connection.execute(
+            "SELECT a.id, e.employee_id, a.work_date, a.note FROM attendance AS a "
+            "JOIN employees AS e ON e.id = a.employee_pk WHERE a.note != ''"
+        ).fetchall()
+        admin_row = self._connection.execute(
+            "SELECT pin_hash FROM admin_credentials WHERE id = 1"
+        ).fetchone()
+        if not rows and not sample_rows and not note_rows and admin_row is None:
             with self._connection:
                 self._set_meta("encryption", ENCRYPTION_MODE)
             return
@@ -480,6 +586,26 @@ class FaceDatabase:
                     self._connection.execute(
                         "UPDATE face_embeddings SET embedding = ? WHERE id = ?",
                         (cipher.encrypt(payload, _embedding_context(employee_id)), int(row["id"])),
+                    )
+                for row in note_rows:
+                    raw = row["note"]
+                    payload = raw.encode("utf-8") if isinstance(raw, str) else bytes(raw)
+                    self._connection.execute(
+                        "UPDATE attendance SET note = ? WHERE id = ?",
+                        (
+                            cipher.encrypt(
+                                payload,
+                                _note_context(str(row["employee_id"]), str(row["work_date"])),
+                            ),
+                            int(row["id"]),
+                        ),
+                    )
+                if admin_row is not None:
+                    raw = admin_row["pin_hash"]
+                    payload = raw.encode("utf-8") if isinstance(raw, str) else bytes(raw)
+                    self._connection.execute(
+                        "UPDATE admin_credentials SET pin_hash = ? WHERE id = 1",
+                        (cipher.encrypt(payload, _ADMIN_PIN_CONTEXT),),
                     )
                 self._set_meta("encryption", ENCRYPTION_MODE)
         except (sqlite3.Error, CryptoError) as exc:
@@ -585,6 +711,39 @@ class FaceDatabase:
             return self._cipher.decrypt_text(bytes(value), _name_context(employee_id))  # type: ignore[arg-type]
         except CryptoError as exc:
             raise DatabaseError(f"Could not read the name of {employee_id}: {exc}") from exc
+
+    def _encrypt_note(self, employee_id: str, work_date: str, note: str) -> bytes | str:
+        if self._cipher is None or not note:
+            return note
+        return self._cipher.encrypt_text(note, _note_context(employee_id, work_date))
+
+    def _decrypt_note(self, employee_id: str, work_date: str, value: object) -> str:
+        if value is None:
+            return ""
+        if self._cipher is None:
+            return str(value)
+        if isinstance(value, str):  # pragma: no cover - only a half-migrated row
+            return value
+        try:
+            return self._cipher.decrypt_text(
+                bytes(value),  # type: ignore[arg-type]
+                _note_context(employee_id, work_date),
+            )
+        except CryptoError as exc:
+            raise DatabaseError(f"Could not read an attendance note of {employee_id}: {exc}") from exc
+
+    def _encrypt_admin_hash(self, value: bytes) -> bytes:
+        if self._cipher is None:
+            return value
+        return self._cipher.encrypt(value, _ADMIN_PIN_CONTEXT)
+
+    def _decrypt_admin_hash(self, value: object) -> bytes:
+        if self._cipher is None:
+            return bytes(value)  # type: ignore[arg-type]
+        try:
+            return self._cipher.decrypt(bytes(value), _ADMIN_PIN_CONTEXT)  # type: ignore[arg-type]
+        except CryptoError as exc:
+            raise DatabaseError(f"Could not read the administrator PIN: {exc}") from exc
 
     def _encode_embedding(self, employee_id: str, embedding: np.ndarray) -> bytes:
         raw = embedding.astype(np.float32).tobytes()
@@ -881,63 +1040,260 @@ class FaceDatabase:
         ).fetchall()
         return [(str(row["at"]), str(row["action"]), str(row["detail"])) for row in rows]
 
-    def mark_present(
+    def attendance_entry_for(self, employee_id: str, work_date: str) -> AttendanceEntry | None:
+        return self._attendance_entry(self._employee_pk(employee_id), work_date)
+
+    def check_in(
         self,
         employee_id: str,
         work_date: str,
         when: str,
-        status: str = "present",
-        source: str = "recognition",
+        late_minutes: int,
+        required_check_out_at: str,
+        status: str,
+        source: str = "kiosk",
     ) -> AttendanceMark:
-        """Record one sighting for a day, creating the row only once.
+        """Insert the explicit check-in row for one person and day.
 
-        The unique constraint on (employee, date) is the guarantee: a second call
-        updates ``last_seen`` and the counter instead of inserting a duplicate.
+        The unique constraint decides the race: the second caller gets
+        ``created=False`` and the existing row, never a duplicate.
         """
         cleaned_id = validate_employee_id(employee_id)
-        row = self._connection.execute(
-            "SELECT id FROM employees WHERE employee_id = ?", (cleaned_id,)
-        ).fetchone()
-        if row is None:
-            raise EmployeeNotFoundError(f"ID {cleaned_id!r} is not registered.")
-        employee_pk = int(row["id"])
-
+        employee_pk = self._employee_pk(cleaned_id)
         try:
             with self._connection:
                 cursor = self._connection.execute(
                     """
                     INSERT INTO attendance
-                        (employee_pk, work_date, first_seen, last_seen, sightings, status, source)
-                    VALUES (?, ?, ?, ?, 1, ?, ?)
+                        (employee_pk, work_date, first_seen, last_seen, sightings, status,
+                         source, check_in_at, required_check_out_at, late_minutes)
+                    VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
                     ON CONFLICT(employee_pk, work_date) DO NOTHING
                     """,
-                    (employee_pk, work_date, when, when, status, source),
+                    (
+                        employee_pk,
+                        work_date,
+                        when,
+                        when,
+                        status,
+                        source,
+                        when,
+                        required_check_out_at,
+                        int(late_minutes),
+                    ),
                 )
                 created = cursor.rowcount > 0
-                if not created:
-                    self._connection.execute(
-                        """
-                        UPDATE attendance
-                        SET last_seen = ?, sightings = sightings + 1
-                        WHERE employee_pk = ? AND work_date = ?
-                        """,
-                        (when, employee_pk, work_date),
-                    )
         except sqlite3.Error as exc:
-            raise DatabaseError(f"Could not record attendance for {cleaned_id!r}: {exc}") from exc
+            raise DatabaseError(f"Could not check in {cleaned_id!r}: {exc}") from exc
 
         entry = self._attendance_entry(employee_pk, work_date)
         if entry is None:  # pragma: no cover - the row was just written
             raise DatabaseError(f"Attendance for {cleaned_id!r} on {work_date} disappeared.")
         if created:
-            self._audit("attendance.mark", f"{cleaned_id} {work_date} {status}")
+            self._audit("attendance.checkin", f"{cleaned_id} {work_date} {status}")
         return AttendanceMark(entry=entry, created=created)
+
+    def check_out(
+        self,
+        employee_id: str,
+        work_date: str,
+        when: str,
+        *,
+        note: str = "",
+        override: bool = False,
+    ) -> AttendanceEntry | None:
+        """Set the check-out time once; ``None`` means it was already set."""
+        cleaned_id = validate_employee_id(employee_id)
+        employee_pk = self._employee_pk(cleaned_id)
+        stored_note = self._encrypt_note(cleaned_id, work_date, note)
+        try:
+            with self._connection:
+                if override:
+                    cursor = self._connection.execute(
+                        """
+                        UPDATE attendance
+                        SET check_out_at = ?, last_seen = ?, note = ?, checkout_override = 1
+                        WHERE employee_pk = ? AND work_date = ? AND check_out_at IS NULL
+                        """,
+                        (when, when, stored_note, employee_pk, work_date),
+                    )
+                else:
+                    cursor = self._connection.execute(
+                        """
+                        UPDATE attendance
+                        SET check_out_at = ?, last_seen = ?
+                        WHERE employee_pk = ? AND work_date = ? AND check_out_at IS NULL
+                        """,
+                        (when, when, employee_pk, work_date),
+                    )
+                updated = cursor.rowcount > 0
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"Could not check out {cleaned_id!r}: {exc}") from exc
+
+        if updated:
+            self._audit(
+                "attendance.override" if override else "attendance.checkout",
+                f"{cleaned_id} {work_date} {when[11:19]}",
+            )
+        return self._attendance_entry(employee_pk, work_date)
+
+    def manual_attendance(
+        self,
+        employee_id: str,
+        work_date: str,
+        check_in_at: str,
+        check_out_at: str | None,
+        required_check_out_at: str,
+        late_minutes: int,
+        status: str,
+        note: str,
+        override: bool,
+    ) -> AttendanceEntry:
+        """Write a full day supplied by an administrator, replacing any row."""
+        cleaned_id = validate_employee_id(employee_id)
+        employee_pk = self._employee_pk(cleaned_id)
+        last_seen = check_out_at or check_in_at
+        stored_note = self._encrypt_note(cleaned_id, work_date, note)
+        try:
+            with self._connection:
+                self._connection.execute(
+                    """
+                    INSERT INTO attendance
+                        (employee_pk, work_date, first_seen, last_seen, sightings, status,
+                         source, check_in_at, check_out_at, required_check_out_at,
+                         late_minutes, note, checkout_override)
+                    VALUES (?, ?, ?, ?, 1, ?, 'manual', ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(employee_pk, work_date) DO UPDATE SET
+                        first_seen = excluded.first_seen,
+                        last_seen = excluded.last_seen,
+                        status = excluded.status,
+                        source = excluded.source,
+                        check_in_at = excluded.check_in_at,
+                        check_out_at = excluded.check_out_at,
+                        required_check_out_at = excluded.required_check_out_at,
+                        late_minutes = excluded.late_minutes,
+                        note = excluded.note,
+                        checkout_override = excluded.checkout_override
+                    """,
+                    (
+                        employee_pk,
+                        work_date,
+                        check_in_at,
+                        last_seen,
+                        status,
+                        check_in_at,
+                        check_out_at,
+                        required_check_out_at,
+                        int(late_minutes),
+                        stored_note,
+                        int(override),
+                    ),
+                )
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"Could not save attendance for {cleaned_id!r}: {exc}") from exc
+        entry = self._attendance_entry(employee_pk, work_date)
+        if entry is None:  # pragma: no cover - the row was just written
+            raise DatabaseError(f"Attendance for {cleaned_id!r} on {work_date} disappeared.")
+        self._audit("attendance.manual", f"{cleaned_id} {work_date}")
+        return entry
+
+    def admin_pin_exists(self) -> bool:
+        row = self._connection.execute(
+            "SELECT 1 FROM admin_credentials WHERE id = 1"
+        ).fetchone()
+        return row is not None
+
+    def admin_pin_record(self) -> AdminPinRecord | None:
+        row = self._connection.execute(
+            """
+            SELECT pin_hash, salt, scrypt_n, scrypt_r, scrypt_p,
+                   failed_attempts, locked_until
+            FROM admin_credentials WHERE id = 1
+            """
+        ).fetchone()
+        if row is None:
+            return None
+        return AdminPinRecord(
+            pin_hash=self._decrypt_admin_hash(row["pin_hash"]),
+            salt=bytes(row["salt"]),
+            scrypt_n=int(row["scrypt_n"]),
+            scrypt_r=int(row["scrypt_r"]),
+            scrypt_p=int(row["scrypt_p"]),
+            failed_attempts=int(row["failed_attempts"]),
+            locked_until=float(row["locked_until"]) if row["locked_until"] is not None else None,
+        )
+
+    def set_admin_pin(
+        self,
+        pin_hash: bytes,
+        salt: bytes,
+        scrypt_n: int,
+        scrypt_r: int,
+        scrypt_p: int,
+    ) -> None:
+        try:
+            with self._connection:
+                self._connection.execute(
+                    """
+                    INSERT INTO admin_credentials
+                        (id, pin_hash, salt, scrypt_n, scrypt_r, scrypt_p,
+                         failed_attempts, locked_until, updated_at)
+                    VALUES (1, ?, ?, ?, ?, ?, 0, NULL, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        pin_hash = excluded.pin_hash,
+                        salt = excluded.salt,
+                        scrypt_n = excluded.scrypt_n,
+                        scrypt_r = excluded.scrypt_r,
+                        scrypt_p = excluded.scrypt_p,
+                        failed_attempts = 0,
+                        locked_until = NULL,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        self._encrypt_admin_hash(pin_hash),
+                        salt,
+                        int(scrypt_n),
+                        int(scrypt_r),
+                        int(scrypt_p),
+                        _utc_now(),
+                    ),
+                )
+                self._audit("admin.pin.set", "administrator PIN changed")
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"Could not save the administrator PIN: {exc}") from exc
+
+    def update_admin_pin_attempts(self, failed_attempts: int, locked_until: float | None) -> None:
+        try:
+            with self._connection:
+                self._connection.execute(
+                    """
+                    UPDATE admin_credentials
+                    SET failed_attempts = ?, locked_until = ?, updated_at = ?
+                    WHERE id = 1
+                    """,
+                    (int(failed_attempts), locked_until, _utc_now()),
+                )
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"Could not update the administrator PIN state: {exc}") from exc
+
+    def clear_admin_pin(self) -> bool:
+        try:
+            with self._connection:
+                cursor = self._connection.execute("DELETE FROM admin_credentials WHERE id = 1")
+                deleted = cursor.rowcount > 0
+                if deleted:
+                    self._audit("admin.pin.reset", "administrator PIN removed")
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"Could not clear the administrator PIN: {exc}") from exc
+        return deleted
 
     def _attendance_entry(self, employee_pk: int, work_date: str) -> AttendanceEntry | None:
         row = self._connection.execute(
             """
             SELECT a.id, a.work_date, a.first_seen, a.last_seen, a.sightings, a.status,
-                   a.source, e.employee_id, e.full_name
+                   a.source, a.check_in_at, a.check_out_at, a.required_check_out_at,
+                   a.late_minutes, a.note, a.checkout_override,
+                   e.employee_id, e.full_name
             FROM attendance AS a
             JOIN employees AS e ON e.id = a.employee_pk
             WHERE a.employee_pk = ? AND a.work_date = ?
@@ -958,13 +1314,21 @@ class FaceDatabase:
             sightings=int(row["sightings"]),
             status=str(row["status"]),
             source=str(row["source"]),
+            check_in_at=row["check_in_at"],
+            check_out_at=row["check_out_at"],
+            required_check_out_at=row["required_check_out_at"],
+            late_minutes=int(row["late_minutes"]),
+            note=self._decrypt_note(employee_id, str(row["work_date"]), row["note"]),
+            checkout_override=bool(row["checkout_override"]),
         )
 
     def attendance_for(self, work_date: str) -> list[AttendanceEntry]:
         rows = self._connection.execute(
             """
             SELECT a.id, a.work_date, a.first_seen, a.last_seen, a.sightings, a.status,
-                   a.source, e.employee_id, e.full_name
+                   a.source, a.check_in_at, a.check_out_at, a.required_check_out_at,
+                   a.late_minutes, a.note, a.checkout_override,
+                   e.employee_id, e.full_name
             FROM attendance AS a
             JOIN employees AS e ON e.id = a.employee_pk
             WHERE a.work_date = ?
@@ -978,7 +1342,9 @@ class FaceDatabase:
         rows = self._connection.execute(
             """
             SELECT a.id, a.work_date, a.first_seen, a.last_seen, a.sightings, a.status,
-                   a.source, e.employee_id, e.full_name
+                   a.source, a.check_in_at, a.check_out_at, a.required_check_out_at,
+                   a.late_minutes, a.note, a.checkout_override,
+                   e.employee_id, e.full_name
             FROM attendance AS a
             JOIN employees AS e ON e.id = a.employee_pk
             WHERE a.work_date BETWEEN ? AND ?
@@ -1034,6 +1400,7 @@ class FaceDatabase:
         # A backup is a full copy of the biometric rows, so it is created owner-only
         # instead of being opened with the default permissions and fixed afterwards.
         prepare_private_file(target)
+        _restrict_permissions(target.parent, 0o700)
         # `with sqlite3.connect(...)` commits but does not close, which would leave
         # the copy locked on Windows, so the handle is closed explicitly.
         copy = None

@@ -55,6 +55,12 @@ class RepositoryHygieneTests(unittest.TestCase):
         self.assertIn("TECHNICAL.md", readme)
         self.assertGreater(len(technical.read_text(encoding="utf-8")), 5000)
 
+    def test_the_two_readmes_link_to_each_other(self) -> None:
+        english = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+        indonesian = (PROJECT_ROOT / "README.id.md").read_text(encoding="utf-8")
+        self.assertIn("README.id.md", english)
+        self.assertIn("README.md", indonesian)
+
     def test_the_readme_stays_short(self) -> None:
         readme = PROJECT_ROOT / "README.md"
         lines = readme.read_text(encoding="utf-8").splitlines()

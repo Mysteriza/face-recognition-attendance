@@ -75,6 +75,7 @@ class FallbackTests(unittest.TestCase):
             ),
             mock.patch.object(subject, "_build_analysis", side_effect=fake_build),
             mock.patch.object(subject, "warmup"),
+            mock.patch("src.face_detector.ensure_model_available", return_value=Path("models/buffalo_s")),
         ):
             subject.load()
 
@@ -94,6 +95,7 @@ class FallbackTests(unittest.TestCase):
                 execution_providers, "available_providers", return_value=(CPU, DML)
             ),
             mock.patch.object(subject, "_build_analysis", side_effect=fake_build),
+            mock.patch("src.face_detector.ensure_model_available", return_value=Path("models/buffalo_s")),
             self.assertRaises(ModelLoadError),
         ):
             subject.load()

@@ -2,16 +2,11 @@
 
 from __future__ import annotations
 
-import tempfile
 import unittest
-from datetime import datetime
-from pathlib import Path
 
 import numpy as np
 
-from config import AttendanceConfig, RecognitionConfig
-from src.attendance import AttendanceService
-from src.database import FaceDatabase, FaceSample
+from config import RecognitionConfig
 from src.face_recognizer import FaceRecognitionSession, FaceState
 from src.presentation import SpoofLevel
 from src.similarity import GalleryIndex, IdentityRecord, to_percentage
@@ -44,6 +39,9 @@ class FixedDetector:
         self.embed_calls += 1
         for face in faces:
             face.embedding = self._embedding
+
+    def close(self) -> None:
+        return
 
 
 def config(**overrides) -> RecognitionConfig:
@@ -264,61 +262,6 @@ class PresentationTests(unittest.TestCase):
         )
         session.reset()
         self.assertEqual(liveness.resets, 1)
-
-
-class AttendanceIntegrationTests(unittest.TestCase):
-    """A confirmed match must reach the attendance table exactly once."""
-
-    def setUp(self) -> None:
-        self._directory = tempfile.TemporaryDirectory()
-        self.addCleanup(self._directory.cleanup)
-        root = Path(self._directory.name)
-        self.database = FaceDatabase(root / "faces.db")
-        self.addCleanup(self.database.close)
-        self.database.add_employee(
-            "001", "Alice", [FaceSample(embedding=ALICE)]
-        )
-        self.morning = datetime(2026, 11, 16, 7, 50).astimezone()
-        self.service = AttendanceService(
-            self.database, AttendanceConfig(), lambda: self.morning
-        )
-
-    def _session(self) -> FaceRecognitionSession:
-        return FaceRecognitionSession(
-            FixedDetector(ALICE),  # type: ignore[arg-type]
-            gallery(),
-            config(),
-            None,
-            attendance=self.service,
-        )
-
-    def _run(self, session: FaceRecognitionSession) -> None:
-        for index in range(4):
-            session.process(frame(), timestamp=1.0 + index * 0.1)
-
-    def test_a_confirmed_match_is_recorded_once(self) -> None:
-        session = self._session()
-        self._run(session)
-        self._run(session)
-        entries = self.database.attendance_for(self.service.today())
-        self.assertEqual(len(entries), 1)
-        self.assertEqual(entries[0].employee_id, "001")
-
-    def test_the_face_reports_the_attendance_state(self) -> None:
-        session = self._session()
-        result = None
-        for index in range(4):
-            result = session.process(frame(), timestamp=1.0 + index * 0.1)
-        assert result is not None
-        face = result.faces[0]
-        self.assertIsNotNone(face.attendance)
-        assert face.attendance is not None and face.attendance.mark is not None
-        self.assertEqual(face.attendance.mark.entry.status, "present")
-
-    def test_an_unconfirmed_face_records_nothing(self) -> None:
-        session = self._session()
-        session.process(frame(), timestamp=1.0)
-        self.assertEqual(self.database.attendance_for(self.service.today()), [])
 
 
 if __name__ == "__main__":

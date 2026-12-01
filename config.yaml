@@ -112,11 +112,11 @@ attendance:
   # A confirmed match marks the person present, once per calendar day.
   enabled: true
   # Local time, 24 hour clock.
-  work_start: "08:00"
-  # First sighting later than start + grace is recorded as "late".
-  late_after_minutes: 15
-  # Repeated sightings update the row at most this often (seconds).
-  refresh_seconds: 60
+  work_start: "09:00"
+  # Normal end of the working day. A late arrival must leave this much later.
+  work_end: "17:00"
+  # Check-in later than start + grace is recorded as "late" by whole minutes.
+  late_after_minutes: 10
   # Do not clock in a face that the presentation check flagged as a photo.
   require_live_face: true
   # Where exported CSV files are written.
@@ -124,13 +124,6 @@ attendance:
 
 ui:
   window_title: Face ID
-  # Frames larger than this are scaled down before display.
-  display_max_width: 720
-  show_fps: true
-  show_similarity: true
-  # dark | light
-  style: dark
-  animations: true
 
 liveness:
   # Presentation check: real 3D face versus a photo or a screen.
@@ -165,9 +158,11 @@ benchmark:
   output_directory: benchmarks
 
 performance:
-  # auto | low | balanced | high
+  # auto | minimal | low | sbc | balanced | high
   # auto picks from CPU cores and RAM:
-  #   low      <= 2 cores or <= 2 GB RAM   single-board computers, old laptops
-  #   balanced <= 4 cores or <= 6 GB RAM   typical laptop
+  #   minimal  <= 1 core or <= 1 GB RAM     small boards
+  #   low      <= 2 cores or <= 2 GB RAM    small boards, old laptops
+  #   sbc      single board, 4+ cores, 3 GB+ Raspberry Pi 4/5 with 4 GB or more
+  #   balanced <= 4 cores or <= 6 GB RAM    typical laptop
   #   high     everything else
   profile: auto

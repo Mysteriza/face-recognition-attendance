@@ -18,7 +18,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from typing import Any, Self
 
-from config import AppConfig, load_config
+from config import AppConfig, RecognitionConfig, load_config
 
 from . import execution_providers
 from .attendance import AttendanceService
@@ -214,14 +214,16 @@ class Application:
     def invalidate_gallery(self) -> None:
         self._gallery_cache = None
 
-    def create_recognition_session(self) -> FaceRecognitionSession:
+    def create_recognition_session(
+        self, *, recognition_config: RecognitionConfig | None = None
+    ) -> FaceRecognitionSession:
+        """Build a session; attendance is written by the kiosk, not by inference."""
         return FaceRecognitionSession(
             self.detector,
             self.create_gallery(),
-            self._config.recognition,
+            recognition_config or self._config.recognition,
             self.liveness,
             enforce_presentation=self._config.liveness.enforcing,
-            attendance=self.attendance,
         )
 
     def create_registrar(self) -> FaceRegistrar:

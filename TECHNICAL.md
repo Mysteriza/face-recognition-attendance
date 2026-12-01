@@ -42,9 +42,9 @@ flowchart LR
   reading, so comparing those numbers parks the thread behind the camera and the
   preview drops to a few frames per second.
 - The inference thread owns the model and is the only thread that touches ONNX Runtime,
-  so no locking is needed around the session. It also feeds the presentation check and,
-  on a confirmed match, the attendance service.
-- The interface polls every 8 ms. It paints the newest captured frame on every poll and
+  so no locking is needed around the session. It also feeds the presentation check; the
+  kiosk keeps attendance out of this thread and writes only when a button is pressed.
+- The kiosk polls every 16 ms. It paints the newest captured frame on every poll and
   takes the readout text from the inference result, so a slow detection cannot make the
   video stutter.
 - Boxes and names are painted by the video widget in widget coordinates, scaled from the
@@ -52,8 +52,7 @@ flowchart LR
   stays a zero-copy view of the camera array. A box is drawn for every face, which
   matters when two people are in shot, and the label sits above the box, folding inside
   it when the face is at the top edge.
-- Labels are only rewritten when their text or tone actually changes, and the
-  statistics row refreshes four times per second instead of once per frame. At 20 to 30
+- Labels are only rewritten when their text or tone actually changes. At 20 to 30
   results per second, restyling a widget per result is visible as flicker.
 
 ### 1.2 Frame budgets
@@ -204,8 +203,11 @@ employees(id, employee_id, full_name BLOB encrypted, created_at, updated_at, act
 face_embeddings(employee_pk -> employees.id, embedding BLOB encrypted,
                 embedding_dim, det_score, quality_score, yaw_ratio, roll_deg, created_at)
 attendance(id, employee_pk, work_date, first_seen, last_seen, sightings, status, source,
-           UNIQUE(employee_pk, work_date))
+           check_in_at, check_out_at, required_check_out_at, late_minutes, note,
+           checkout_override, UNIQUE(employee_pk, work_date))
 audit_log(id, at, action, detail)
+admin_credentials(id = 1, pin_hash BLOB encrypted, salt, scrypt_n, scrypt_r, scrypt_p,
+                  failed_attempts, locked_until, updated_at)
 schema_meta(key, value)   -- schema_version, embedding_dimension, model_signature,
                           -- employee_id_sequence, encryption
 ```
@@ -234,7 +236,9 @@ The values that identify a person are encrypted before they are written:
 | --- | --- |
 | Full name | AES-GCM, bound to the employee ID |
 | Face embeddings | AES-GCM, bound to the employee ID |
-| Employee ID, timestamps, scores, attendance dates | readable, so the app can query and sort |
+| Attendance note (reason) | AES-GCM, bound to employee ID and work date |
+| Admin PIN hash | AES-GCM, bound to the `admin:pin` context |
+| Employee ID, timestamps, scores, attendance dates, status | readable, so the app can query and sort |
 
 The key is 32 random bytes in `database/face_key.bin`, restricted to the owner: mode
 `0600` on POSIX, and on Windows an ACL built with the shipped `icacls` that drops
@@ -286,23 +290,43 @@ account on the machine.
 
 ### 4.4 Attendance rules
 
-A confirmed match marks the person present for that calendar day:
+The kiosk records only when the person presses CHECK-IN or CHECK-OUT, with one row per
+person per day:
 
 - **Once per day.** `UNIQUE(employee_pk, work_date)` in the database is the guarantee,
-  not application logic. A second sighting updates `last_seen` and a counter instead of
-  adding a row, at most every `attendance.refresh_seconds`.
-- **Present or late.** The first sighting is `late` when it falls after
-  `attendance.work_start` plus `attendance.late_after_minutes`, otherwise `present`.
+  not application logic. A second check-in returns `already_checked_in` with the first
+  time instead of adding or overwriting a row. A second check-out is refused the same
+  way.
+- **Present or late.** Check-in after `attendance.work_start` plus
+  `attendance.late_after_minutes` is `late`. Lateness is counted in whole minutes,
+  rounded up, and stored in `late_minutes`.
+- **Required check-out.** At check-in the kiosk computes
+  `attendance.work_end + late_minutes` and stores it in `required_check_out_at`. Storing
+  it makes the obligation for that day immune to later changes in working hours.
+- **Early check-out.** A check-out before the stored time is refused with `too_early`.
+  An administrator can override it only with a non-empty reason, which sets
+  `checkout_override` and writes `attendance.override` to the audit log.
 - **Only for a real face.** With `attendance.require_live_face` on, a face the
   presentation check flagged as a photo or screen is not recorded.
+- **No check-out yet.** The row stays as `check_out_at = NULL` and the admin list shows
+  it as open; it is never converted into an absence automatically.
+- **Manual days.** `manual_set()` writes both times for any date, requires a note,
+  recomputes lateness and the required check-out, marks the source `manual`, and writes
+  `attendance.manual` to the audit log.
 - **Corrections are logged.** Deleting a row, renaming or deactivating a person all
   append to the local `audit_log`, readable with `python main.py audit`.
 
-The clock is the workstation clock. There is no network time server and no signed time
-source, so if the machine clock is wrong, the attendance is wrong. That is a deliberate
-trade for a local, offline system, and it is why the audit trail records when each change
-was made. The daily list is one indexed query per refresh, and a sighting costs a write
-only when a row is created or the refresh interval has passed.
+The clock is the workstation clock. There is no signed time source, so if the machine
+clock is wrong, the attendance is wrong. A Raspberry Pi has no battery-backed clock and
+needs network time or an RTC. That is a deliberate trade for a local, offline system,
+and it is why the audit trail records when each change was made. The daily list is one
+indexed query per refresh, and a sighting costs a write only when a row is created or
+the refresh interval has passed.
+
+Schema version 4 adds the explicit columns and backfills `check_in_at` from `first_seen`
+for rows written by earlier versions. Legacy rows keep `check_out_at = NULL` and a
+missing required time; the service derives the required time from the stored check-in
+when a checkout is attempted, without rewriting history.
 
 ### 4.5 Backup and recovery
 
@@ -311,7 +335,7 @@ only when a row is created or the refresh interval has passed.
 | Consistent copy of the database | `python main.py backup` |
 | Copy the key | manual: copy `database/face_key.bin` somewhere safe |
 | Restore | stop the app, put the `.db` file back as `database/face_database.db`, put the key back |
-| Monthly attendance for HR | Attendance page, **Export this month** |
+| Monthly attendance for HR | Admin menu, **Daftar hadir**, **Ekspor bulan ini** |
 
 `backup` uses SQLite's own backup API, so the copy is consistent even while the app is
 running, and it includes everything still in the write-ahead log.
@@ -321,6 +345,38 @@ machine or a USB stick on a schedule you can keep. Backups are only useful toget
 the key that was in force when they were taken.
 
 ---
+
+### 4.6 Kiosk mode
+
+`python main.py` opens the kiosk full screen. It is the only GUI in the project:
+
+- the pipeline starts in `Mode.IDLE`: the camera preview runs, but detection and
+  embedding do not, so an unattended Pi stays close to idle;
+- pressing CHECK-IN or CHECK-OUT arms the scan: the session resets, the mode becomes
+  `RECOGNIZE`, and the armed button changes to BATAL; an armed scan expires after 30
+  seconds so it cannot stay ready for the wrong person;
+- while armed, the kiosk uses a faster scan profile than the tier: detection at most
+  every second frame and embedding at most every 0.5 seconds, so boxes follow a moving
+  face without running inference all day;
+- every face gets a box and a label; only a frame with exactly one face, confirmed and
+  not flagged by the presentation check, can save. The face must stay alone for 350 ms
+  before the write, which avoids saving while a second person is stepping out;
+- the row is written automatically after the scan, then the pipeline returns to
+  `Mode.IDLE` for six seconds and both buttons unlock;
+- the result text is composed in Indonesian from the machine-readable
+  `AttendanceOutcome`, never by parsing an English message;
+- the window paints before the model load starts, and `SIGINT` calls `app.quit()`, so
+  Ctrl+C stops the kiosk cleanly even during the first seconds.
+
+The admin button releases the camera, opens a PIN gate, and only then shows the menu.
+The menu uses `AttendancePanel` for the list and `EnrollmentPanel` for the five-pose
+registration; both live in `src/gui/kiosk/` and share the same camera pipeline. The PIN
+is a scrypt hash with a salt in the `admin_credentials` row, encrypted with the same database key as the
+names; the failure count and lockout timestamp live in that row, so a restart does not
+clear a lockout. Five wrong attempts lock the keypad for 60 seconds and the menu closes
+itself after two minutes. `python main.py admin-pin --reset` removes the row so the kiosk
+asks for a new PIN. This protects the screen from a passer-by, not the database from
+someone with access to the account.
 
 ## 5. Presentation check (photo versus real face)
 
@@ -394,14 +450,16 @@ presentation-attack detector.
 
 ### 6.1 Hardware tiers
 
-`performance.profile` selects a tier: `auto`, `minimal`, `low`, `balanced`, or `high`.
-`auto` reads the CPU core count and installed RAM, and detects single-board computers
-from the device-tree board name and the CPU architecture.
+`performance.profile` selects a tier: `auto`, `minimal`, `low`, `sbc`, `balanced`, or
+`high`. `auto` reads the CPU core count and installed RAM, and detects single-board
+computers from the device-tree board name and the CPU architecture. A board with at
+least four cores and 3 GB of RAM (a 4 GB Pi 4 or a Pi 5) gets `sbc`.
 
 | Tier | Detector | Inference threads | Detect every | Embed every | Camera FPS |
 | --- | --- | --- | --- | --- | --- |
 | minimal | 256x256 | 1 | 5th frame | 1.5 s | 15 |
 | low | 320x320 | 1 | 3rd frame | 1.0 s | 30 |
+| sbc | 256x256 | 1 | 4th frame | 1.0 s | 20 |
 | balanced | 320x320 | 2 | 2nd frame | 0.5 s | 60 |
 | high | 480x480 | 4 | every frame | 0.4 s | 60 |
 
@@ -457,8 +515,8 @@ python main.py providers                      # compare every backend on this ma
 python main.py providers --det-size 480       # the same at a larger detector input
 python main.py providers --provider DmlExecutionProvider --frames 30
 ```
-The Overview page shows the backend in use (`DirectML (GPU)`, `CPU`, ...), and
-`python main.py status` prints it next to the hardware line.
+`python main.py status` prints the backend in use (`DirectML (GPU)`, `CPU`, ...) next to
+the hardware line.
 
 ### 6.3 Measuring and tuning
 
@@ -493,7 +551,7 @@ changed nothing: the device, not the app, set the ceiling.
 
 Highest first:
 
-1. `settings.json`: what you changed on the Settings page (sparse overrides);
+1. `settings.json`: your overrides (sparse, edited by hand);
 2. the active performance tier;
 3. `config.yaml`: the shipped baseline, with comments.
 
@@ -508,7 +566,8 @@ start. A provider change reloads the model immediately.
 
 ### 7.2 Settings reference
 
-The Settings page exposes these; the same keys work in `settings.json`.
+There is no settings screen. The keys below are the contract for `settings.json` and
+`config.yaml`; `python main.py settings` prints the effective values.
 
 | Key | Default | Why you would change it |
 | --- | --- | --- |
@@ -538,9 +597,9 @@ The Settings page exposes these; the same keys work in `settings.json`.
 | `database.encrypt` | true | AES-GCM for names and embeddings |
 | `database.key_file` | database/face_key.bin | Where the key lives. Back it up separately |
 | `attendance.enabled` | true | Mark presence on a confirmed match |
-| `attendance.work_start` | 08:00 | Local start time, 24 hour clock |
-| `attendance.late_after_minutes` | 15 | Grace period before a first sighting counts as late |
-| `attendance.refresh_seconds` | 60 | How often a still-visible face updates `last_seen` |
+| `attendance.work_start` | 09:00 | Local start time, 24 hour clock |
+| `attendance.work_end` | 17:00 | Normal end of day; a late arrival must leave this much later |
+| `attendance.late_after_minutes` | 10 | Grace period before a first sighting counts as late |
 | `attendance.require_live_face` | true | Do not clock in a face flagged as a photo |
 | `camera.index` | 0 | Second webcam |
 | `camera.width` / `height` | 640 / 480 | Higher resolution costs inference time, not accuracy |
@@ -549,9 +608,7 @@ The Settings page exposes these; the same keys work in `settings.json`.
 | `model.det_size` | 320x320 | Bigger finds smaller faces, much slower |
 | `model.intra_op_threads` | 2 | Keep at or below the physical core count |
 | `model.providers` | `[auto]` | `auto`, `directml`, `cuda`, `openvino`, `cpu`, or a provider name |
-| `ui.style` | dark | `dark` (neutral grey, amber accent) or `light` |
-| `ui.animations` | true | Turn off on very slow machines |
-| `ui.display_max_width` | 720 | Downscale the preview for a slow screen |
+| `ui.window_title` | Face ID | Text in the kiosk window title |
 | `performance.profile` | auto | Force `minimal`, `low`, `balanced`, or `high` |
 
 ---
@@ -601,7 +658,7 @@ src/
   quality.py            blur, brightness, contrast, pose estimation
   enrollment_plan.py    the five poses and their accept/reject rules
   face_registration.py  staged session and persistence with duplicate guards
-  face_recognizer.py    tracking, throttling, confirmation, matching, attendance hook
+  face_recognizer.py    tracking, throttling, confirmation, matching
   similarity.py         cosine maths, gallery index, match decision
   calibration.py        cosine score to a readable confidence, anchored on measurements
   calibration_audit.py  same-person and different-person scores from this database
@@ -610,14 +667,14 @@ src/
   crypto.py             AES-GCM field encryption and key handling
   permissions.py        owner-only files: POSIX modes and a Windows ACL
   database.py           SQLite: identities, embeddings, attendance, audit, backup
-  attendance.py         daily presence rules and CSV export
-  guidance.py           user-facing instructions during enrollment
+  attendance.py         daily presence rules, check-in/out, manual entry, CSV export
+  admin_pin.py          hashed six-digit kiosk PIN with a lockout
   metrics.py            rate and latency counters
   sysmetrics.py         process and machine CPU/RAM sampling
-  ui.py                 OpenCV overlays for the headless preview
   benchmark.py          measured performance report, provider comparison
-  gui/                  Qt interface: theme, widgets, pages, main window
+  gui/kiosk/            the only UI: kiosk window, PIN gate, admin views, enrollment
 tests/                  unit tests, with doubles for the model and the camera
+deploy/                 systemd user unit for the kiosk
 ```
 
 Files that are created at runtime and never committed: `config.yaml` stays, while
@@ -638,10 +695,11 @@ ignored by git.
 | `Wrong passphrase for this database key` | The key file is wrapped with a passphrase you did not match |
 | `database/face_key.bin` is missing | Restore it from your backup. Without it the faces cannot be decrypted |
 | `face too small` during enrollment | Move closer, or lower `quality.min_face_size_px` |
-| Nothing is recognised | Threshold too high, too few samples, or uneven light; run `recognize` and watch the similarity |
+| Nothing is recognised | Threshold too high, too few samples, or uneven light; watch the kiosk name and run `python main.py calibrate` |
 | Attendance shows nothing | `attendance.enabled` is off, the clock is before `work_start`, nobody was confirmed, or the face was flagged as a photo |
+| Forgot the admin PIN | `python main.py admin-pin --reset`, then press ADMIN and create a new PIN |
 | Attendance recorded for the wrong day | The machine clock or its timezone is wrong. Fix the clock, then delete and re-mark the row |
-| UI is slow but inference is fine | Turn off `ui.animations`, lower `ui.display_max_width` |
+| Preview is slow | Lower `camera.requested_fps`, or raise `recognition.detection_interval` |
 | Video looks choppy | The camera sets the ceiling. Check the reported FPS, usually the hardware rate in dim light |
 
 ---
@@ -651,7 +709,7 @@ ignored by git.
 ### 11.1 Checks
 
 ```bash
-python -m unittest discover                                  # 457 tests, no camera or model needed
+python -m unittest discover                                  # 421 tests, no camera or model needed
 uv tool run ruff check . --exclude .venv                     # lint
 uv tool run pyright                                          # types
 uv tool run vulture main.py config.py src tests --min-confidence 80   # dead code
@@ -665,11 +723,10 @@ static analysis cannot see, so a lower threshold would only produce noise.
 Tests use doubles (`tests/support.py`) for the detector, the camera, and the quality
 assessor, so the suite runs offline in under a minute. The presentation check is tested
 by projecting a five-point face model through a pinhole camera, once flat and once with a
-nose, so the geometry is verified rather than assumed. The GUI tests run on the offscreen
-Qt platform and assert behaviour rather than pixels. Each of them disposes its window
-through `dispose_window()`, which flushes Qt's deferred-delete queue: without that flush a
-closed window keeps its widget tree alive, and the next application stylesheet re-polishes
-every one of them.
+nose, so the geometry is verified rather than assumed. The kiosk tests run on the offscreen
+Qt platform and assert behaviour rather than pixels. They dispose each window explicitly;
+Qt deletes widgets from a deferred queue, so a closed window would otherwise keep its
+widget tree alive.
 
 ### 11.2 House rules
 
@@ -677,7 +734,7 @@ every one of them.
 - Qt widgets never hold a lock while painting;
 - a `QImage` built from a NumPy buffer is copied unless the caller keeps the reference
   (the live view keeps it, to avoid a copy per frame);
-- every colour comes from `src/gui/theme.py`; widgets never hard-code one;
+- every colour comes from `src/gui/kiosk/theme.py`; widgets never hard-code one;
 - `with sqlite3.connect(...)` does not close the connection: always close it;
 - a value that identifies a person is encrypted in `src/database.py`, never at a call
   site;

@@ -447,8 +447,8 @@ class AttendanceConfig:
 
     enabled: bool = True
     work_start: str = "08:00"
+    work_end: str = "17:00"
     late_after_minutes: int = 15
-    refresh_seconds: int = 60
     require_live_face: bool = True
     export_directory: str = "attendance"
 
@@ -457,19 +457,24 @@ class AttendanceConfig:
         path = "attendance"
         work_start = _get_str(data, "work_start", "08:00", path)
         _parse_clock_time(work_start, f"{path}.work_start")
+        work_end = _get_str(data, "work_end", "17:00", path)
+        _parse_clock_time(work_end, f"{path}.work_end")
         return cls(
             enabled=_get_bool(data, "enabled", True, path),
             work_start=work_start,
+            work_end=work_end,
             late_after_minutes=_get_int(
                 data, "late_after_minutes", 15, path, minimum=0, maximum=720
             ),
-            refresh_seconds=_get_int(data, "refresh_seconds", 60, path, minimum=5, maximum=3600),
             require_live_face=_get_bool(data, "require_live_face", True, path),
             export_directory=_get_str(data, "export_directory", "attendance", path),
         )
 
     def start_time(self) -> time:
         return _parse_clock_time(self.work_start, "attendance.work_start")
+
+    def end_time(self) -> time:
+        return _parse_clock_time(self.work_end, "attendance.work_end")
 
     def to_mapping(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -478,25 +483,10 @@ class AttendanceConfig:
 @dataclass(frozen=True)
 class UiConfig:
     window_title: str = "Face ID"
-    display_max_width: int = 720
-    show_fps: bool = True
-    show_similarity: bool = True
-    style: str = "dark"
-    animations: bool = True
 
     @classmethod
     def from_mapping(cls, data: Mapping[str, Any]) -> UiConfig:
-        path = "ui"
-        return cls(
-            window_title=_get_str(data, "window_title", "Face ID", path),
-            display_max_width=_get_int(
-                data, "display_max_width", 720, path, minimum=240, maximum=3840
-            ),
-            show_fps=_get_bool(data, "show_fps", True, path),
-            show_similarity=_get_bool(data, "show_similarity", True, path),
-            style=_get_str(data, "style", "dark", path, choices=("dark", "light")),
-            animations=_get_bool(data, "animations", True, path),
-        )
+        return cls(window_title=_get_str(data, "window_title", "Face ID", "ui"))
 
     def to_mapping(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -607,7 +597,7 @@ class PerformanceConfig:
                 "profile",
                 "auto",
                 "performance",
-                choices=("auto", "minimal", "low", "balanced", "high"),
+                choices=("auto", "minimal", "low", "sbc", "balanced", "high"),
             )
         )
 

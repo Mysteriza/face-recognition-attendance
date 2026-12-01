@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import stat
 import tempfile
 import threading
 import unittest
@@ -310,7 +311,7 @@ class WriteLockTests(unittest.TestCase):
 
     def test_marking_attendance_commits_its_audit_entry(self) -> None:
         marked = self._run_in_thread(
-            lambda: self.database.mark_present("001", "2026-11-19", "08:00")
+            lambda: self.database.check_in("001", "2026-11-19", "2026-11-19T08:00:00+07:00", 0, "2026-11-19T17:00:00+07:00", "present")
         )
 
         self.assertNotIn("error", marked, marked.get("error"))
@@ -321,7 +322,7 @@ class WriteLockTests(unittest.TestCase):
 
     def test_a_sighting_does_not_block_the_next_identity(self) -> None:
         sighting = self._run_in_thread(
-            lambda: self.database.mark_present("001", "2026-11-19", "08:00")
+            lambda: self.database.check_in("001", "2026-11-19", "2026-11-19T08:00:00+07:00", 0, "2026-11-19T17:00:00+07:00", "present")
         )
         self.assertNotIn("error", sighting, sighting.get("error"))
 
@@ -377,6 +378,27 @@ class EncryptionTests(unittest.TestCase):
         self.database.close()
         raw = (self.root / "faces.db").read_bytes()
         self.assertNotIn(vector.astype(np.float32).tobytes(), raw)
+
+    def test_an_attendance_note_is_encrypted_and_read_back(self) -> None:
+        self.database.add_employee("001", "Ana", [sample(1)])
+        self.database.manual_attendance(
+            "001",
+            "2026-11-16",
+            "2026-11-16T09:20:00+07:00",
+            "2026-11-16T17:10:00+07:00",
+            "2026-11-16T17:10:00+07:00",
+            10,
+            "late",
+            "sakit",
+            False,
+        )
+        self.database.close()
+        raw = (self.root / "faces.db").read_bytes()
+        self.assertNotIn(b"sakit", raw)
+        again = FaceDatabase(self.root / "faces.db", cipher=self.cipher)
+        self.addCleanup(again.close)
+        entry = again.attendance_for("2026-11-16")[0]
+        self.assertEqual(entry.note, "sakit")
 
     def test_a_missing_key_is_reported(self) -> None:
         self.database.add_employee("001", "Ana", [sample(1)])
@@ -481,13 +503,22 @@ class DerivedFilePermissionTests(unittest.TestCase):
         prepare.assert_called_once_with(target)
         self.assertTrue(target.is_file())
 
+    def test_the_backup_directory_is_owner_only(self) -> None:
+        database = FaceDatabase(self.path, busy_timeout_ms=500)
+        self.addCleanup(database.close)
+        database.add_employee("001", "Ana", [sample(1)])
+        target = Path(self._directory.name) / "backups" / "copy.db"
+        database.backup_to(target)
+        mode = stat.S_IMODE(target.parent.stat().st_mode)
+        self.assertEqual(mode, 0o700)
+
     def test_the_csv_export_is_created_owner_only(self) -> None:
         from src.attendance import AttendanceService
 
         database = FaceDatabase(self.path, busy_timeout_ms=500)
         self.addCleanup(database.close)
         database.add_employee("001", "Ana", [sample(1)])
-        database.mark_present("001", "2026-11-19", "08:00")
+        database.check_in("001", "2026-11-19", "2026-11-19T08:00:00+07:00", 0, "2026-11-19T17:00:00+07:00", "present")
         service = AttendanceService(database, load_config().attendance)
         target = Path(self._directory.name) / "attendance" / "2026-11.csv"
 

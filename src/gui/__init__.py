@@ -1,13 +1,7 @@
-"""Qt interface for the face recognition app.
-
-Layering: `app` builds the window, `context` holds the shared state, each page owns
-one task, `widgets` holds the reusable pieces, and `theme` holds every colour.
-Pages never import each other.
-"""
+"""The kiosk UI. The desktop dashboard is gone; this package has one screen."""
 
 from __future__ import annotations
 
-from .app import MainWindow, run_app
-from .context import AppContext
+from .kiosk import KioskWindow, run_kiosk
 
-__all__ = ["AppContext", "MainWindow", "run_app"]
+__all__ = ["KioskWindow", "run_kiosk"]

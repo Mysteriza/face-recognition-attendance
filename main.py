@@ -1,14 +1,14 @@
 """Command line entry point.
 
-    python main.py                 launch the desktop application
-    python main.py recognize       live preview window (no Qt)
-    python main.py register        enroll a new face from the camera
+    python main.py                 launch the full-screen attendance kiosk
+    python main.py kiosk           same, explicit command
     python main.py list            list registered identities
     python main.py deactivate 003  stop matching this identity, keep the history
     python main.py delete 003      delete an identity and its attendance
     python main.py attendance      today's presence list
     python main.py attendance --export --start 2026-11-01 --end 2026-11-30
     python main.py backup          consistent copy of the database
+    python main.py admin-pin --reset   remove the kiosk admin PIN
     python main.py audit           recent changes made through the app
     python main.py status          environment, model and database summary
     python main.py benchmark       measure performance and write a JSON report
@@ -25,32 +25,20 @@ from __future__ import annotations
 
 import argparse
 import logging
+import signal
 import sys
-import time
 from datetime import date, datetime
 from pathlib import Path
 
-import cv2
-
 from config import ConfigError, load_config
 from src.application import Application
-from src.database import (
-    DatabaseError,
-    DuplicateEmployeeError,
-    EmployeeNotFoundError,
-)
-from src.face_registration import RegistrationError
-from src.pipeline import CameraSource, Mode, RecognitionPipeline
-from src.ui import (
-    render_idle,
-    render_recognition,
-    render_registration,
-    resize_for_display,
-)
+from src.database import DatabaseError, EmployeeNotFoundError
+
+# OpenCV can install its own SIGINT policy during import; restore the safe default
+# until run_kiosk swaps in the graceful Qt handler.
+signal.signal(signal.SIGINT, signal.SIG_DFL)
 
 LOGGER = logging.getLogger("faceid")
-_QUIT_KEYS = {ord("q"), 27}  # q or Esc
-_WINDOW_NAME = "Face ID"
 
 
 def configure_logging(level: str) -> None:
@@ -71,15 +59,15 @@ def _load_application(args: argparse.Namespace) -> Application:
     return application
 
 
-def command_gui(args: argparse.Namespace) -> int:
+def command_kiosk(args: argparse.Namespace) -> int:
     application = _load_application(args)
     try:
-        from src.gui import run_app
+        from src.gui.kiosk import run_kiosk
 
-        return run_app(application)
+        return run_kiosk(application)
     except ImportError as exc:
-        print(f"The desktop interface needs PySide6: {exc}", file=sys.stderr)
-        print("Run `python install.py`, or use `python main.py recognize`.", file=sys.stderr)
+        print(f"The kiosk needs PySide6: {exc}", file=sys.stderr)
+        print("Run `python install.py`.", file=sys.stderr)
         return 2
     finally:
         application.close()
@@ -222,6 +210,29 @@ def command_backup(args: argparse.Namespace) -> int:
     return 0
 
 
+def command_admin_pin(args: argparse.Namespace) -> int:
+    from src.admin_pin import AdminPinStore
+
+    application = _load_application(args)
+    try:
+        store = AdminPinStore(application.database)
+        if args.reset:
+            removed = store.reset()
+            print(
+                "Administrator PIN removed. The kiosk will ask for a new one."
+                if removed
+                else "No administrator PIN was stored."
+            )
+            return 0 if removed else 1
+        print("Use --reset to remove the administrator PIN.")
+        return 0
+    except DatabaseError as exc:
+        print(f"Could not update the administrator PIN: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        application.close()
+
+
 def command_audit(args: argparse.Namespace) -> int:
     application = _load_application(args)
     try:
@@ -236,123 +247,6 @@ def command_audit(args: argparse.Namespace) -> int:
         return 0
     for at, action, detail in entries:
         print(f"{at}  {action:<20} {detail}")
-    return 0
-
-
-def command_recognize(args: argparse.Namespace) -> int:
-    application = _load_application(args)
-    config = application.config
-    pipeline: RecognitionPipeline | None = None
-    try:
-        session = application.create_recognition_session()
-        camera = application.create_camera()
-        pipeline = RecognitionPipeline(config, CameraSource(camera))
-        pipeline.set_recognition_session(session)
-        pipeline.set_mode(Mode.RECOGNIZE)
-        camera.open()
-        pipeline.start()
-        print("Press q in the video window to stop.")
-        deadline = time.monotonic() + args.seconds if args.seconds else None
-        while True:
-            output = pipeline.wait_output(timeout=0.2)
-            if output is None:
-                continue
-            image = (
-                render_recognition(output.frame.image, output.recognition, config.ui)
-                if output.recognition is not None
-                else render_idle(output.frame.image, config.ui)
-            )
-            cv2.imshow(_WINDOW_NAME, image)
-            pipeline.note_displayed()
-            if cv2.waitKey(1) & 0xFF in _QUIT_KEYS:
-                break
-            if deadline is not None and time.monotonic() > deadline:
-                break
-    except Exception as exc:  # noqa: BLE001 - CLI must print, never traceback-dump
-        LOGGER.error("%s", exc)
-        return 1
-    finally:
-        if pipeline is not None:
-            pipeline.close()
-        cv2.destroyAllWindows()
-        application.close()
-    return 0
-
-
-def command_register(args: argparse.Namespace) -> int:
-    application = _load_application(args)
-    config = application.config
-    pipeline: RecognitionPipeline | None = None
-    try:
-        database = application.database
-        employee_id = args.employee_id or database.next_employee_id()
-        existing = database.get_employee(employee_id)
-        if existing is not None and not args.replace:
-            print(
-                f"ID {employee_id} is already registered. Use another ID, or "
-                f"`register --id {employee_id} --replace` to record the face again.",
-                file=sys.stderr,
-            )
-            return 1
-        default_name = existing.full_name if existing is not None else ""
-        full_name = args.name or default_name
-        if not full_name:
-            full_name = input(f"Full name for {employee_id}: ").strip()
-        if not full_name:
-            print("A name is required.", file=sys.stderr)
-            return 1
-
-        session = application.create_registration_session()
-        camera = application.create_camera()
-        pipeline = RecognitionPipeline(config, CameraSource(camera))
-        pipeline.begin_registration(session)
-        camera.open()
-        pipeline.start()
-        print(f"Registering {employee_id} - {full_name}. Follow the on-screen steps, q to abort.")
-
-        last_message = ""
-        while True:
-            output = pipeline.wait_output(timeout=0.2)
-            if output is None:
-                continue
-            attempt = output.attempt
-            if attempt is not None:
-                image = render_registration(output.frame.image, attempt, config.ui)
-                cv2.imshow(_WINDOW_NAME, image)
-                if attempt.message != last_message:
-                    print(f"  [{attempt.status}] {attempt.message}")
-                    last_message = attempt.message
-                if attempt.is_complete:
-                    break
-            else:
-                image = resize_for_display(output.frame.image, config.ui.display_max_width)
-                cv2.imshow(_WINDOW_NAME, image)
-            if cv2.waitKey(1) & 0xFF in _QUIT_KEYS:
-                print("Cancelled; nothing was saved.")
-                return 1
-
-        samples = session.build_samples()
-        registrar = application.create_registrar()
-        result = (
-            registrar.save_update(
-                employee_id, samples, session.min_consistency(), full_name=full_name
-            )
-            if existing is not None
-            else registrar.save_new(employee_id, full_name, samples, session.min_consistency())
-        )
-        application.invalidate_gallery()
-        print(result.describe())
-    except (RegistrationError, DatabaseError, DuplicateEmployeeError) as exc:
-        print(f"Registration failed: {exc}", file=sys.stderr)
-        return 1
-    except Exception as exc:  # noqa: BLE001 - CLI must print, never traceback-dump
-        LOGGER.error("%s", exc)
-        return 1
-    finally:
-        if pipeline is not None:
-            pipeline.close()
-        cv2.destroyAllWindows()
-        application.close()
     return 0
 
 
@@ -452,7 +346,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version="Face ID 1.0")
     subparsers = parser.add_subparsers(dest="command")
 
-    subparsers.add_parser("gui", help="launch the desktop application (default)")
+    subparsers.add_parser("kiosk", help="launch the full-screen attendance kiosk (default)")
     subparsers.add_parser("status", help="show environment, model, and database summary")
     subparsers.add_parser("settings", help="show the effective configuration")
     subparsers.add_parser("list", help="list registered identities")
@@ -475,22 +369,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     subparsers.add_parser("backup", help="write a consistent copy of the database")
 
+    admin_pin = subparsers.add_parser(
+        "admin-pin", help="reset the kiosk administrator PIN"
+    )
+    admin_pin.add_argument(
+        "--reset", action="store_true", help="remove the PIN so the kiosk asks for a new one"
+    )
+
     audit = subparsers.add_parser("audit", help="recent changes made through the app")
     audit.add_argument("--limit", type=int, default=25)
-    recognize = subparsers.add_parser("recognize", help="live recognition preview window")
-    recognize.add_argument(
-        "--seconds", type=float, default=0.0, help="stop after N seconds (0 = until q)"
-    )
-
-    register = subparsers.add_parser("register", help="enroll a new face")
-    register.add_argument("--id", dest="employee_id", default=None, help="ID (default: next free)")
-    register.add_argument("--name", default=None, help="full name")
-    register.add_argument(
-        "--replace",
-        action="store_true",
-        help="record the face again for an ID that already exists",
-    )
-
     benchmark = subparsers.add_parser("benchmark", help="measure performance")
     benchmark.add_argument("--duration", type=float, default=None, help="measured seconds")
     benchmark.add_argument("--warmup", type=float, default=None, help="warmup seconds")
@@ -527,8 +414,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 _HANDLERS = {
-    None: command_gui,
-    "gui": command_gui,
+    None: command_kiosk,
+    "kiosk": command_kiosk,
     "status": command_status,
     "settings": command_settings,
     "list": command_list,
@@ -536,9 +423,8 @@ _HANDLERS = {
     "deactivate": command_deactivate,
     "attendance": command_attendance,
     "backup": command_backup,
+    "admin-pin": command_admin_pin,
     "audit": command_audit,
-    "recognize": command_recognize,
-    "register": command_register,
     "benchmark": command_benchmark,
     "providers": command_providers,
     "calibrate": command_calibrate,

@@ -1,10 +1,11 @@
 """Field-level encryption for the values that must not sit in the clear.
 
-The database holds two kinds of sensitive value: the embeddings (biometric) and the
-full name (personal data). Both are encrypted with AES-GCM before they reach SQLite,
-so the file on disk never contains them readable, and a copy of the file alone is
-useless without the key. Row ids, timestamps, scores and the attendance calendar stay
-readable so the app can query and sort without decrypting everything.
+The database holds several kinds of sensitive value: embeddings (biometric), full
+names, attendance notes, and the administrator PIN hash. All are encrypted with
+AES-GCM before they reach SQLite, so the file on disk never contains them readable,
+and a copy of the file alone is useless without the key. Row ids, timestamps, scores
+and the attendance calendar stay readable so the app can query and sort without
+decrypting everything.
 
 Each value is bound to its place with associated data (for example
 ``employees:001:full_name``), so a ciphertext copied from one row into another fails

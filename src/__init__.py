@@ -2,11 +2,11 @@
 
 Layering, from the outside in:
 
-* ``gui``                Qt interface (pages, theme, widgets)
+* ``gui``                the kiosk UI (window, admin views, PIN, theme)
 * ``benchmark``          performance measurement and reporting
 * ``pipeline``           realtime capture / inference / display architecture
-* ``application``        service assembly shared by the GUI and the CLI
-* domain                camera, detector, quality, guidance, registration,
+* ``application``        service assembly shared by the UI and the CLI
+* domain                camera, detector, quality, registration,
                         recognition, similarity, database, liveness
 * ``settings``/``performance``/``hardware``  configuration resolution
 * ``metrics``/``sysmetrics``                 measurement primitives

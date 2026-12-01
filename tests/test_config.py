@@ -29,7 +29,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.model.name, "buffalo_s")
         self.assertEqual(config.recognition.similarity_threshold, 0.45)
         self.assertEqual(config.registration.samples, 5)
-        self.assertTrue(config.ui.animations)
+        self.assertEqual(config.ui.window_title, "Face ID")
 
     def test_unknown_section_is_rejected(self) -> None:
         with self.assertRaises(ConfigError):
@@ -57,10 +57,28 @@ class ConfigTests(unittest.TestCase):
         self.assertTrue(config.database_path.is_absolute())
         self.assertEqual(config.model_dir.name, config.model.name)
 
+    def test_attendance_uses_the_office_hours(self) -> None:
+        attendance = load_config().attendance
+        self.assertEqual(attendance.work_start, "09:00")
+        self.assertEqual(attendance.late_after_minutes, 10)
+        self.assertEqual(attendance.work_end, "17:00")
+        self.assertEqual(attendance.end_time().strftime("%H:%M"), "17:00")
+
+    def test_an_invalid_work_end_is_rejected(self) -> None:
+        with self.assertRaises(ConfigError):
+            build_config({"attendance": {"work_end": "25:00"}})
+
 
 class PerformanceTierTests(unittest.TestCase):
-    def test_single_board_gets_the_low_tier(self) -> None:
-        self.assertEqual(choose_tier(make_hardware(single_board=True), "auto"), "low")
+    def test_a_four_gigabyte_board_gets_the_sbc_tier(self) -> None:
+        self.assertEqual(
+            choose_tier(make_hardware(cores=4, ram_mb=3900, single_board=True), "auto"), "sbc"
+        )
+
+    def test_a_small_single_board_gets_the_low_tier(self) -> None:
+        self.assertEqual(
+            choose_tier(make_hardware(cores=4, ram_mb=2000, single_board=True), "auto"), "low"
+        )
 
     def test_two_cores_gets_the_low_tier(self) -> None:
         self.assertEqual(choose_tier(make_hardware(cores=2), "auto"), "low")
@@ -100,6 +118,17 @@ class PerformanceTierTests(unittest.TestCase):
         self.assertEqual(tuned.model.det_size, (256, 256))
         self.assertEqual(tuned.recognition.detection_interval, 5)
 
+    def test_the_sbc_tier_is_conservative(self) -> None:
+        tuned, tier = apply_profile(
+            load_config(), make_hardware(cores=4, ram_mb=3900, single_board=True)
+        )
+        self.assertEqual(tier, "sbc")
+        self.assertEqual(tuned.model.det_size, (256, 256))
+        self.assertEqual(tuned.model.intra_op_threads, 1)
+        self.assertEqual(tuned.recognition.detection_interval, 4)
+        self.assertEqual(tuned.recognition.embedding_interval_seconds, 1.0)
+        self.assertEqual(tuned.camera.requested_fps, 20)
+
 
 class SettingsStoreTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -121,18 +150,21 @@ class SettingsStoreTests(unittest.TestCase):
         self.assertAlmostEqual(config.recognition.similarity_threshold, 0.6)
 
     def test_overrides_are_merged_not_replaced(self) -> None:
-        self.store.save({"ui": {"style": "light"}})
+        self.store.save({"attendance": {"work_start": "09:15"}})
         config = self.store.effective_config(self.baseline)
-        self.assertEqual(config.ui.style, "light")
-        self.assertEqual(config.ui.display_max_width, self.baseline.ui.display_max_width)
+        self.assertEqual(config.attendance.work_start, "09:15")
+        self.assertEqual(
+            config.attendance.late_after_minutes,
+            self.baseline.attendance.late_after_minutes,
+        )
 
     def test_saved_file_carries_a_version(self) -> None:
-        self.store.save({"ui": {"show_fps": False}})
+        self.store.save({"recognition": {"confirmation_hits": 4}})
         payload = json.loads(self.path.read_text(encoding="utf-8"))
         self.assertEqual(payload["version"], 1)
 
     def test_reset_removes_the_file(self) -> None:
-        self.store.save({"ui": {"style": "light"}})
+        self.store.save({"recognition": {"confirmation_hits": 4}})
         self.store.reset()
         self.assertFalse(self.path.exists())
 

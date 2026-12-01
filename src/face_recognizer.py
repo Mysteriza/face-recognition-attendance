@@ -25,7 +25,6 @@ import numpy as np
 
 from config import RecognitionConfig
 
-from .attendance import AttendanceDecision, AttendanceService
 from .calibration import DEFAULT as DEFAULT_CALIBRATION
 from .calibration import SeparationCalibration
 from .face_detector import DetectedFace, FaceDetector
@@ -64,7 +63,6 @@ class RecognizedFace:
     reason: str = ""
     liveness: bool | None = None
     presentation: PresentationVerdict | None = None
-    attendance: AttendanceDecision | None = None
     embedding: np.ndarray | None = None
     calibration: SeparationCalibration = DEFAULT_CALIBRATION
 
@@ -166,7 +164,6 @@ class _Track:
     hits: int = 0
     liveness: bool | None = None
     presentation: PresentationVerdict | None = None
-    attendance: AttendanceDecision | None = None
     last_embed_at: float = field(default=0.0)
 
 
@@ -194,14 +191,12 @@ class FaceRecognitionSession:
         config: RecognitionConfig,
         liveness: LivenessDetector | None = None,
         enforce_presentation: bool = False,
-        attendance: AttendanceService | None = None,
     ) -> None:
         self._detector = detector
         self._gallery = gallery or GalleryIndex([])
         self._config = config
         self._liveness = liveness
         self._enforce_presentation = enforce_presentation
-        self._attendance = attendance
         self._matcher = FaceMatcher(config.similarity_threshold, config.ambiguity_margin)
         self._calibration = config.calibration
         self._tracks: dict[int, _Track] = {}
@@ -403,23 +398,6 @@ class FaceRecognitionSession:
         else:
             track.hits = 0
 
-        if confirmed and track.hits >= self._config.confirmation_hits:
-            self._record_attendance(track)
-
-    def _record_attendance(self, track: _Track) -> None:
-        """Mark presence once a match is confirmed.
-
-        Called from the embedding path only, so the cost is one call per
-        ``embedding_interval_seconds`` at most, and the service itself writes at most
-        once per ``attendance.refresh_seconds``.
-        """
-        service = self._attendance
-        match = track.match
-        if service is None or match is None or not match.employee_id:
-            return
-        decision = service.record(match.employee_id, track.presentation)
-        if decision.recorded:
-            track.attendance = decision
 
     def _presentation_blocks(self, track: _Track) -> bool:
         """Only the enforcing mode may stop a name from appearing."""
@@ -448,7 +426,6 @@ class FaceRecognitionSession:
                 reason="analysing",
                 calibration=self._calibration,
                 presentation=track.presentation,
-                attendance=track.attendance,
                 embedding=track.embedding,
             )
 
@@ -479,7 +456,6 @@ class FaceRecognitionSession:
             reason=reason,
             liveness=track.liveness,
             presentation=presentation,
-            attendance=track.attendance,
             embedding=track.embedding,
             calibration=self._calibration,
         )

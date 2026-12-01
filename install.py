@@ -4,7 +4,8 @@
 
 What it does, in order:
 
-1. checks the Python version (3.11 or newer is required by the pinned wheels);
+1. checks the interpreter against the pinned wheels (3.11 to 3.14, and on 64-bit
+   ARM Python 3.12+ with glibc 2.39 for PySide6);
 2. creates a virtual environment in ``.venv`` (skipped if it already exists);
 3. upgrades pip inside it and installs ``requirements.txt``;
 4. downloads the InsightFace model pack if it is not on disk yet, with progress;
@@ -31,6 +32,9 @@ DATABASE_DIR = PROJECT_ROOT / "database"
 SETTINGS_FILE = PROJECT_ROOT / "settings.json"
 REQUIREMENTS_FILE = PROJECT_ROOT / "requirements.txt"
 MIN_PYTHON = (3, 11)
+MAX_PYTHON = (3, 14)
+AARCH64_MIN_PYTHON = (3, 12)
+GLIBC_MIN = (2, 39)
 STEP_OK = "[ ok ]"
 STEP_SKIP = "[skip]"
 STEP_FAIL = "[fail]"
@@ -43,13 +47,68 @@ def venv_python() -> Path:
     return VENV_DIR / "bin" / "python"
 
 
-def check_python() -> bool:
-    if sys.version_info < MIN_PYTHON:
-        required = ".".join(str(part) for part in MIN_PYTHON)
-        print(
-            f"{STEP_FAIL} Python {sys.version_info.major}.{sys.version_info.minor} is too old. "
-            f"{required} or newer is required."
+def _version(value: str) -> tuple[int, int]:
+    parts = value.split(".")
+    try:
+        return int(parts[0]), int(parts[1]) if len(parts) > 1 else 0
+    except ValueError:
+        return 0, 0
+
+
+def platform_problem(
+    machine: str,
+    python_version: tuple[int, int],
+    libc: tuple[str, str],
+    system: str,
+) -> str | None:
+    """Explain why this interpreter cannot install the pinned wheels, if it cannot."""
+    if python_version < MIN_PYTHON:
+        return (
+            f"Python {python_version[0]}.{python_version[1]} is too old; "
+            f"{MIN_PYTHON[0]}.{MIN_PYTHON[1]} or newer is required."
         )
+    if python_version > MAX_PYTHON:
+        return (
+            f"Python {python_version[0]}.{python_version[1]} is newer than the pinned "
+            f"wheels support. ONNX Runtime 1.31.1 publishes wheels up to Python "
+            f"{MAX_PYTHON[0]}.{MAX_PYTHON[1]}. Use a supported interpreter, for example "
+            "`python3.13 install.py`."
+        )
+    if not system.startswith("linux"):
+        return None
+    lowered = machine.lower()
+    if lowered.startswith("armv") and lowered != "aarch64":
+        return (
+            "This is a 32-bit ARM system. The pinned numpy, ONNX Runtime, and PySide6 "
+            "wheels are built for 64-bit ARM only. Install 64-bit Raspberry Pi OS."
+        )
+    if lowered not in ("aarch64", "arm64"):
+        return None
+    if python_version < AARCH64_MIN_PYTHON:
+        return (
+            f"64-bit ARM needs Python {AARCH64_MIN_PYTHON[0]}.{AARCH64_MIN_PYTHON[1]} "
+            "or newer: numpy 2.5.5 and scipy 1.18.1 have no aarch64 wheel for "
+            f"{python_version[0]}.{python_version[1]}. Raspberry Pi OS Trixie ships "
+            "Python 3.13."
+        )
+    if libc[0] == "glibc" and _version(libc[1]) < GLIBC_MIN:
+        return (
+            f"PySide6 6.12.0 needs glibc {GLIBC_MIN[0]}.{GLIBC_MIN[1]} or newer on ARM, "
+            f"but this system has {libc[1]}. Use 64-bit Raspberry Pi OS Trixie "
+            "(Bookworm stops at 2.36)."
+        )
+    return None
+
+
+def check_python() -> bool:
+    problem = platform_problem(
+        platform.machine(),
+        sys.version_info[:2],
+        platform.libc_ver(),
+        sys.platform,
+    )
+    if problem:
+        print(f"{STEP_FAIL} {problem}")
         return False
     print(f"{STEP_OK} Python {platform.python_version()} on {platform.system()} {platform.machine()}")
     return True
@@ -203,8 +262,8 @@ def print_next_steps() -> None:
     print(
         "\nSetup complete.\n"
         "\nNext steps:\n"
-        f"  1. Register a face:      {python} main.py register\n"
-        f"  2. Open the app:         {python} main.py\n"
+        f"  1. Open the kiosk:        {python} main.py\n"
+        f"  2. Register faces there:  ADMIN, then Registrasi wajah\n"
         f"  3. Check attendance:     {python} main.py attendance\n"
         f"  4. Back up the database: {python} main.py backup\n"
         "\nThe database key in database/face_key.bin is what makes the stored faces\n"

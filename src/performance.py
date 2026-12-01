@@ -24,6 +24,7 @@ from .hardware import Hardware
 class Tier(StrEnum):
     MINIMAL = "minimal"
     LOW = "low"
+    SBC = "sbc"
     BALANCED = "balanced"
     HIGH = "high"
 
@@ -52,13 +53,22 @@ PROFILES: dict[Tier, TierProfile] = {
         requested_fps=15,
     ),
     Tier.LOW: TierProfile(
-        label="Low power (single-board computer, 2 to 4 cores)",
+        label="Low power (small board or two-core laptop)",
         det_size=(320, 320),
         intra_op_threads=1,
         inter_op_threads=1,
         detection_interval=3,
         embedding_interval_seconds=1.0,
         requested_fps=30,
+    ),
+    Tier.SBC: TierProfile(
+        label="Single-board computer (4 GB, Raspberry Pi 4 class)",
+        det_size=(256, 256),
+        intra_op_threads=1,
+        inter_op_threads=1,
+        detection_interval=4,
+        embedding_interval_seconds=1.0,
+        requested_fps=20,
     ),
     Tier.BALANCED: TierProfile(
         label="Balanced (4-core laptop)",
@@ -82,6 +92,7 @@ PROFILES: dict[Tier, TierProfile] = {
 
 _LOW_RAM_MB = 2048
 _MINIMAL_RAM_MB = 1024
+_SBC_RAM_MB = 3072
 _BALANCED_RAM_MB = 6144
 _LOW_CORES = 2
 _MINIMAL_CORES = 1
@@ -98,6 +109,12 @@ def choose_tier(hardware: Hardware, requested: str) -> Tier:
         return Tier.MINIMAL
     if hardware.is_single_board and hardware.cpu_cores <= _LOW_CORES:
         return Tier.MINIMAL
+    if (
+        hardware.is_single_board
+        and hardware.cpu_cores >= 4
+        and hardware.total_ram_mb >= _SBC_RAM_MB
+    ):
+        return Tier.SBC
     if hardware.is_single_board:
         return Tier.LOW
     if hardware.cpu_cores <= _LOW_CORES:

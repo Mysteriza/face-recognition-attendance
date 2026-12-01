@@ -1,0 +1,19 @@
+[Unit]
+Description=Face ID attendance kiosk
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+# Replace /home/pi/Face-Recognition with the folder that holds main.py.
+WorkingDirectory=/home/pi/Face-Recognition
+ExecStart=/home/pi/Face-Recognition/.venv/bin/python /home/pi/Face-Recognition/main.py kiosk
+Environment=PYTHONUNBUFFERED=1
+Environment=DISPLAY=:0
+Environment=WAYLAND_DISPLAY=wayland-0
+Environment=XDG_RUNTIME_DIR=%t
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target
