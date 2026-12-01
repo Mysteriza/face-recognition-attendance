@@ -6,7 +6,7 @@ What it does, in order:
 
 1. checks the interpreter against the pinned wheels (3.11 to 3.14, and on 64-bit
    ARM Python 3.12+ with glibc 2.39 for PySide6);
-2. creates a virtual environment in ``.venv`` (skipped if it already exists);
+2. creates a virtual environment in ``.venv``, replacing an incomplete one;
 3. upgrades pip inside it and installs ``requirements.txt``;
 4. downloads the InsightFace model pack if it is not on disk yet, with progress;
 5. creates ``database/`` and a ``settings.json`` skeleton;
@@ -20,7 +20,9 @@ never installs system packages and never touches anything outside this folder.
 from __future__ import annotations
 
 import json
+import os
 import platform
+import shutil
 import subprocess
 import sys
 import venv
@@ -72,7 +74,7 @@ def platform_problem(
             f"Python {python_version[0]}.{python_version[1]} is newer than the pinned "
             f"wheels support. ONNX Runtime 1.31.1 publishes wheels up to Python "
             f"{MAX_PYTHON[0]}.{MAX_PYTHON[1]}. Use a supported interpreter, for example "
-            "`python3.13 install.py`."
+            "`python3.13 main.py`."
         )
     if not system.startswith("linux"):
         return None
@@ -114,10 +116,50 @@ def check_python() -> bool:
     return True
 
 
+def _venv_usable() -> bool:
+    """A working environment must run, have pip, and use supported wheels."""
+    python = venv_python()
+    if not python.is_file():
+        return False
+    try:
+        version = subprocess.run(
+            [str(python), "-c", "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}')"],
+            cwd=PROJECT_ROOT,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        pip = subprocess.run(
+            [str(python), "-m", "pip", "--version"],
+            cwd=PROJECT_ROOT,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if version.returncode != 0 or pip.returncode != 0:
+        return False
+    parsed = _version(version.stdout.strip())
+    problem = platform_problem(
+        platform.machine(), parsed, platform.libc_ver(), sys.platform
+    )
+    return problem is None
+
+
 def ensure_venv() -> bool:
-    if venv_python().is_file():
+    if _venv_usable():
         print(f"{STEP_SKIP} Virtual environment already exists at {VENV_DIR}")
         return True
+    if VENV_DIR.exists():
+        print(f"{STEP_OK} Replacing an incomplete virtual environment at {VENV_DIR}")
+        try:
+            shutil.rmtree(VENV_DIR)
+        except OSError as exc:
+            print(f"{STEP_FAIL} Could not replace the virtual environment: {exc}")
+            return False
     print(f"{STEP_OK} Creating a virtual environment at {VENV_DIR}")
     try:
         venv.EnvBuilder(with_pip=True, clear=False, upgrade_deps=False).create(VENV_DIR)
@@ -137,6 +179,9 @@ def install_requirements() -> bool:
     if not REQUIREMENTS_FILE.is_file():
         print(f"{STEP_FAIL} requirements.txt is missing from {PROJECT_ROOT}")
         return False
+    if os.environ.get("FACEID_DEPS_READY") == "1":
+        print(f"{STEP_SKIP} Dependencies were installed by the outer installer")
+        return True
     print(f"{STEP_OK} Upgrading pip")
     run_pip(["install", "--upgrade", "pip", "--quiet"])
     drop_conflicting_runtime()
@@ -274,6 +319,22 @@ def print_next_steps() -> None:
     )
 
 
+def _relaunch_in_venv() -> int | None:
+    """Run the steps that import dependencies inside the venv interpreter."""
+    if Path(sys.prefix).resolve() == VENV_DIR.resolve():
+        return None
+    target = venv_python()
+    env = os.environ.copy()
+    env["FACEID_DEPS_READY"] = "1"
+    result = subprocess.run(
+        [str(target), str(Path(__file__).resolve())],
+        cwd=PROJECT_ROOT,
+        env=env,
+        check=False,
+    )
+    return result.returncode
+
+
 def main() -> int:
     print(f"\nFace ID installer\nProject: {PROJECT_ROOT}\n")
     if not check_python():
@@ -282,6 +343,9 @@ def main() -> int:
         return 1
     if not install_requirements():
         return 1
+    relaunched = _relaunch_in_venv()
+    if relaunched is not None:
+        return relaunched
     if not ensure_directories():
         return 1
     if not ensure_key():

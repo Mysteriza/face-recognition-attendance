@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import unittest
 from pathlib import Path
+from typing import cast
 from unittest import mock
+
+import onnxruntime
 
 from config import ModelConfig
 from src import execution_providers
@@ -56,6 +59,22 @@ class SessionOptionTests(unittest.TestCase):
 
     def test_the_cpu_keeps_memory_patterns(self) -> None:
         self.assertTrue(self._mem_pattern([CPU]))
+
+    def test_the_cpu_stops_worker_threads_from_spinning(self) -> None:
+        options = cast(
+            onnxruntime.SessionOptions, detector()._build_session_options([CPU])
+        )
+        self.assertEqual(
+            options.get_session_config_entry("session.intra_op.allow_spinning"), "0"
+        )
+
+    def test_a_gpu_provider_keeps_its_own_threading(self) -> None:
+        options = cast(
+            onnxruntime.SessionOptions,
+            detector()._build_session_options([DML, CPU]),
+        )
+        with self.assertRaises(RuntimeError):
+            options.get_session_config_entry("session.intra_op.allow_spinning")
 
 
 class FallbackTests(unittest.TestCase):

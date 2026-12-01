@@ -30,6 +30,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.recognition.similarity_threshold, 0.45)
         self.assertEqual(config.registration.samples, 5)
         self.assertEqual(config.ui.window_title, "Face ID")
+        self.assertEqual(config.ui.language, "id")
 
     def test_unknown_section_is_rejected(self) -> None:
         with self.assertRaises(ConfigError):

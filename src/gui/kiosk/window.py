@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from config import RecognitionConfig
 from src.application import Application
 from src.attendance import AttendanceOutcome, AttendanceResult
 from src.face_recognizer import FaceState, FrameRecognition, RecognizedFace
@@ -26,7 +27,14 @@ from src.pipeline import CameraSource, DisplayPump, Mode, RecognitionPipeline
 
 from . import theme
 from .admin import open_admin_panel
-from .state import KioskCandidate, KioskPrompt, describe_result, select_candidate
+from .i18n import clock_text, tr
+from .state import (
+    KioskCandidate,
+    KioskPrompt,
+    describe_result,
+    result_step,
+    select_candidate,
+)
 from .video import FaceOverlay, PreviewPainter, VideoView
 
 logger = logging.getLogger(__name__)
@@ -34,18 +42,23 @@ logger = logging.getLogger(__name__)
 _RESULT_SECONDS = 6.0
 _SINGLE_STABLE_SECONDS = 0.35
 _ARM_TIMEOUT_SECONDS = 30.0
-_DAYS = ("Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu")
-_MONTHS = (
-    "Jan", "Feb", "Mar", "Apr", "Mei", "Jun",
-    "Jul", "Agu", "Sep", "Okt", "Nov", "Des",
-)
 
 
-def clock_text(moment: datetime) -> str:
-    zone = moment.tzname() or "WIB"
-    return (
-        f"{_DAYS[moment.weekday()]}, {moment.day} {_MONTHS[moment.month - 1]} "
-        f"{moment.year} · {moment:%H:%M:%S} {zone}"
+def idle_scan_config(config: RecognitionConfig) -> RecognitionConfig:
+    """Idle scans can be sparser, but never sparser than the hardware tier asks."""
+    return dataclasses.replace(
+        config,
+        detection_interval=max(config.detection_interval, 3),
+        embedding_interval_seconds=max(config.embedding_interval_seconds, 0.75),
+    )
+
+
+def armed_scan_config(config: RecognitionConfig) -> RecognitionConfig:
+    """An armed scan reacts on every frame so a face is saved without a delay."""
+    return dataclasses.replace(
+        config,
+        detection_interval=1,
+        embedding_interval_seconds=min(config.embedding_interval_seconds, 0.3),
     )
 
 
@@ -56,10 +69,13 @@ class KioskWindow(QWidget):
         super().__init__()
         self._application = application
         self._config = application.config
+        self._language = self._config.ui.language
         self._attendance = application.attendance
         self._pipeline: RecognitionPipeline | None = None
         self._pump: DisplayPump | None = None
         self._session = None
+        self._idle_session = None
+        self._scan_session = None
         self._candidate = KioskCandidate(None, "no_face")
         self._armed: str | None = None
         self._armed_until = 0.0
@@ -96,7 +112,7 @@ class KioskWindow(QWidget):
         root.setSpacing(14)
 
         header = QHBoxLayout()
-        title = QLabel("Absensi Wajah")
+        title = QLabel(tr("app.title", self._language))
         title.setObjectName("KioskTitle")
         header.addWidget(title)
         header.addStretch(1)
@@ -108,7 +124,7 @@ class KioskWindow(QWidget):
         header.addWidget(self._clock_label)
         root.addLayout(header)
 
-        self._video = VideoView("Kamera belum siap")
+        self._video = VideoView(tr("kiosk.camera_off", self._language))
         root.addWidget(self._video, 1)
         self._preview = PreviewPainter(self._video)
 
@@ -135,17 +151,17 @@ class KioskWindow(QWidget):
 
         actions = QHBoxLayout()
         actions.setSpacing(12)
-        self._check_in = QPushButton("CHECK-IN")
+        self._check_in = QPushButton(tr("common.check_in", self._language))
         self._check_in.setObjectName("CheckInButton")
         self._check_in.clicked.connect(self._on_check_in)
         actions.addWidget(self._check_in, 1)
 
-        self._check_out = QPushButton("CHECK-OUT")
+        self._check_out = QPushButton(tr("common.check_out", self._language))
         self._check_out.setObjectName("CheckOutButton")
         self._check_out.clicked.connect(self._on_check_out)
         actions.addWidget(self._check_out, 1)
 
-        self._admin = QPushButton("ADMIN")
+        self._admin = QPushButton(tr("common.admin", self._language))
         self._admin.setObjectName("AdminButton")
         self._admin.clicked.connect(self._open_admin)
         actions.addWidget(self._admin, 0)
@@ -155,7 +171,7 @@ class KioskWindow(QWidget):
         self._footer = QLabel()
         self._footer.setObjectName("KioskFooter")
         footer.addWidget(self._footer, 1)
-        self._retry = QPushButton("COBA LAGI")
+        self._retry = QPushButton(tr("common.retry", self._language))
         self._retry.setObjectName("AdminButton")
         self._retry.clicked.connect(self._restart_camera)
         self._retry.hide()
@@ -196,30 +212,30 @@ class KioskWindow(QWidget):
     def _start_pipeline(self) -> None:
         camera = None
         try:
-            scan = dataclasses.replace(
-                self._config.recognition,
-                detection_interval=min(self._config.recognition.detection_interval, 2),
-                embedding_interval_seconds=min(
-                    self._config.recognition.embedding_interval_seconds, 0.5
-                ),
+            idle_scan = idle_scan_config(self._config.recognition)
+            fast_scan = armed_scan_config(self._config.recognition)
+            idle_session = self._application.create_recognition_session(
+                recognition_config=idle_scan
             )
-            session = self._application.create_recognition_session(
-                recognition_config=scan
+            scan_session = self._application.create_recognition_session(
+                recognition_config=fast_scan
             )
             camera = self._application.create_camera()
             camera.open()
             pipeline = RecognitionPipeline(self._config, CameraSource(camera))
-            pipeline.set_recognition_session(session)
-            pipeline.set_mode(Mode.IDLE)
+            pipeline.set_recognition_session(idle_session)
+            pipeline.set_mode(Mode.RECOGNIZE)
             pipeline.start()
         except Exception as exc:  # noqa: BLE001 - the kiosk must explain, not crash
             logger.error("Kiosk camera failed: %s", exc)
             if camera is not None:
                 camera.close()
-            self._show_error("Kamera tidak bisa dibuka. Periksa sambungan lalu coba lagi.")
+            self._show_error(tr("kiosk.camera_error_detail", self._language))
             self._retry.show()
             return
-        self._session = session
+        self._idle_session = idle_session
+        self._scan_session = scan_session
+        self._session = idle_session
         self._pipeline = pipeline
         self._pump = DisplayPump(pipeline)
         self._candidate = KioskCandidate(None, "no_face")
@@ -230,7 +246,7 @@ class KioskWindow(QWidget):
         self._result_active = False
         self._result_until = 0.0
         self._retry.hide()
-        self._video.clear_frame("Menunggu kamera")
+        self._video.clear_frame(tr("kiosk.preview_wait", self._language))
         self._render_idle(force=True)
 
     def _stop_pipeline(self) -> None:
@@ -239,6 +255,8 @@ class KioskWindow(QWidget):
         self._pipeline = None
         self._pump = None
         self._session = None
+        self._idle_session = None
+        self._scan_session = None
         self._preview.reset()
 
     def _restart_camera(self) -> None:
@@ -270,8 +288,9 @@ class KioskWindow(QWidget):
         self._last_prompt_key = ""
         self._video.set_overlays([])
         if self._pipeline is not None:
+            self._session = self._scan_session
             if self._session is not None:
-                self._session.reset()
+                self._pipeline.set_recognition_session(self._session, reset=True)
             self._pipeline.set_mode(Mode.RECOGNIZE)
         self._set_armed_buttons(mode)
         self._render_armed(mode, force=True)
@@ -284,9 +303,10 @@ class KioskWindow(QWidget):
         self._candidate = KioskCandidate(None, "no_face")
         self._video.set_overlays([])
         if self._pipeline is not None:
+            self._session = self._idle_session
             if self._session is not None:
-                self._session.reset()
-            self._pipeline.set_mode(Mode.IDLE)
+                self._pipeline.set_recognition_session(self._session, reset=True)
+            self._pipeline.set_mode(Mode.RECOGNIZE)
         self._render_idle(force=True)
 
     def _tick(self) -> None:
@@ -295,18 +315,17 @@ class KioskWindow(QWidget):
             if time.monotonic() >= self._result_until:
                 self._end_result()
             return
-        if self._armed is not None:
-            now = time.monotonic()
-            if now >= self._armed_until:
-                self._cancel_scan()
-                self._step.setText("Waktu pindai habis.")
-                self._set_info(
-                    "Waktu pindai habis",
-                    "Tekan CHECK-IN atau CHECK-OUT untuk mencoba lagi.",
-                    theme.WARNING,
-                )
-                return
-            self._poll_scan(now)
+        now = time.monotonic()
+        if self._armed is not None and now >= self._armed_until:
+            self._cancel_scan()
+            self._step.setText(tr("kiosk.timeout_step", self._language))
+            self._set_info(
+                tr("kiosk.timeout_headline", self._language),
+                tr("kiosk.timeout_detail", self._language),
+                theme.WARNING,
+            )
+            return
+        self._poll_scan(now)
 
     def _poll_scan(self, now: float) -> None:
         if self._pump is None:
@@ -318,12 +337,16 @@ class KioskWindow(QWidget):
 
     def _handle_recognition(self, recognition: FrameRecognition, now: float) -> None:
         """Take one recognition result; auto-save after a stable single face."""
-        if self._armed is None or self._result_active:
+        if self._result_active:
             return
         self._video.set_overlays(self._overlays(recognition))
         candidate = select_candidate(recognition)
         self._candidate = candidate
         self._render_candidate(candidate)
+        if self._armed is None:
+            self._single_since = None
+            self._single_face_id = None
+            return
         if not candidate.ready or candidate.face is None:
             self._single_since = None
             self._single_face_id = None
@@ -362,16 +385,16 @@ class KioskWindow(QWidget):
         for face in recognition.faces:
             if face.presentation is not None and face.presentation.is_suspected:
                 color = theme.DANGER
-                label = "Tidak lolos"
+                label = tr("overlay.failed", self._language)
             elif face.accepted:
                 color = theme.SUCCESS
-                label = face.display_name
+                label = f"{face.display_name} · {face.confidence_text}"
             elif face.state is FaceState.VERIFYING:
                 color = theme.WARNING
-                label = "Memeriksa"
+                label = tr("overlay.checking", self._language)
             else:
                 color = theme.WARNING
-                label = "Belum dikenal"
+                label = tr("overlay.unknown", self._language)
             x1, y1, x2, y2 = (float(value) for value in face.bbox)
             overlays.append(
                 FaceOverlay(
@@ -386,8 +409,8 @@ class KioskWindow(QWidget):
         if not force and self._last_prompt_key == "idle":
             return
         self._last_prompt_key = "idle"
-        prompt = KioskPrompt.idle()
-        self._step.setText("Langkah 1 dari 2: pilih mode absensi.")
+        prompt = KioskPrompt.idle(self._language)
+        self._step.setText(tr("kiosk.hint_idle", self._language))
         self._set_info(prompt.headline, prompt.detail, theme.TEXT)
         self._set_idle_buttons()
 
@@ -395,8 +418,8 @@ class KioskWindow(QWidget):
         if not force and self._last_prompt_key == f"armed:{mode}":
             return
         self._last_prompt_key = f"armed:{mode}"
-        prompt = KioskPrompt.armed(mode)
-        self._step.setText("Langkah 2 dari 2: pindai satu wajah.")
+        prompt = KioskPrompt.armed(mode, self._language)
+        self._step.setText(tr("kiosk.hint_scan", self._language))
         self._set_info(prompt.headline, prompt.detail, theme.TEXT)
 
     def _render_candidate(self, candidate: KioskCandidate, *, force: bool = False) -> None:
@@ -411,21 +434,29 @@ class KioskWindow(QWidget):
         self._last_prompt_key = key
 
         if candidate.ready and candidate.face is not None:
+            detail_key = (
+                "kiosk.ready_idle" if self._armed is None else "kiosk.ready_detail"
+            )
             self._set_info(
                 candidate.face.display_name,
-                "Wajah dikenali. Tahan posisi, absensi akan disimpan otomatis.",
+                tr(detail_key, self._language),
                 theme.SUCCESS,
             )
             return
         if candidate.reason == "verifying" and candidate.face is not None:
             required = self._config.recognition.confirmation_hits
             self._set_info(
-                "Mengenali wajah",
-                f"Pencocokan {candidate.face.hits} dari {required}. Tahan posisi.",
+                tr("kiosk.verifying", self._language),
+                tr(
+                    "kiosk.verifying_detail",
+                    self._language,
+                    current=candidate.face.hits,
+                    required=required,
+                ),
                 theme.TEXT,
             )
             return
-        prompt = candidate.prompt
+        prompt = candidate.prompt_for(self._language)
         self._set_info(
             prompt.headline, prompt.detail, self._tone_colour(prompt.tone)
         )
@@ -436,21 +467,21 @@ class KioskWindow(QWidget):
         self._status.setStyleSheet(f"color: {colour};")
 
     def _set_idle_buttons(self) -> None:
-        self._check_in.setText("CHECK-IN")
-        self._check_out.setText("CHECK-OUT")
+        self._check_in.setText(tr("common.check_in", self._language))
+        self._check_out.setText(tr("common.check_out", self._language))
         self._check_in.setEnabled(True)
         self._check_out.setEnabled(True)
 
     def _set_armed_buttons(self, mode: str) -> None:
         if mode == "check_in":
-            self._check_in.setText("BATAL")
+            self._check_in.setText(tr("common.cancel_scan", self._language))
             self._check_in.setEnabled(True)
-            self._check_out.setText("CHECK-OUT")
+            self._check_out.setText(tr("common.check_out", self._language))
             self._check_out.setEnabled(False)
         else:
-            self._check_out.setText("BATAL")
+            self._check_out.setText(tr("common.cancel_scan", self._language))
             self._check_out.setEnabled(True)
-            self._check_in.setText("CHECK-IN")
+            self._check_in.setText(tr("common.check_in", self._language))
             self._check_in.setEnabled(False)
 
     def _tone_colour(self, tone: str) -> str:
@@ -461,11 +492,15 @@ class KioskWindow(QWidget):
         }.get(tone, theme.TEXT)
 
     def _show_result(self, result: AttendanceResult, face: RecognizedFace) -> None:
-        self._status.setText(describe_result(result))
+        self._status.setText(describe_result(result, self._language))
         if face.full_name:
             detail = f"{face.employee_id} · {face.full_name}"
             if result.entry is not None and result.required_check_out_at:
-                detail += f" · wajib pulang {result.entry.required_check_out_time}"
+                detail += " · " + tr(
+                    "kiosk.required_out",
+                    self._language,
+                    time=result.entry.required_check_out_time,
+                )
             self._detail.setText(detail)
         else:
             self._detail.setText("")
@@ -474,20 +509,21 @@ class KioskWindow(QWidget):
             AttendanceOutcome.TOO_EARLY: theme.WARNING,
             AttendanceOutcome.ALREADY_CHECKED_IN: theme.WARNING,
             AttendanceOutcome.ALREADY_CHECKED_OUT: theme.WARNING,
+            AttendanceOutcome.NOT_CHECKED_IN: theme.WARNING,
+            AttendanceOutcome.OVERRIDE_REASON_REQUIRED: theme.WARNING,
+            AttendanceOutcome.NOTE_REQUIRED: theme.WARNING,
+            AttendanceOutcome.DISABLED: theme.WARNING,
         }.get(result.outcome, theme.DANGER)
         self._status.setStyleSheet(f"color: {colour};")
-        self._step.setText(
-            "Selesai. Hasil sudah dicatat."
-            if result.outcome is AttendanceOutcome.RECORDED
-            else "Tidak tersimpan. Baca pesan di atas."
-        )
+        self._step.setText(result_step(result, self._language))
         self._set_idle_buttons()
         self._video.set_overlays([])
         self._result_active = True
         self._result_until = time.monotonic() + _RESULT_SECONDS
         if self._pipeline is not None:
+            self._session = self._idle_session
             if self._session is not None:
-                self._session.reset()
+                self._pipeline.set_recognition_session(self._session, reset=True)
             self._pipeline.set_mode(Mode.IDLE)
         self._refresh_footer()
 
@@ -495,11 +531,13 @@ class KioskWindow(QWidget):
         self._result_active = False
         self._candidate = KioskCandidate(None, "no_face")
         self._last_prompt_key = ""
+        if self._pipeline is not None:
+            self._pipeline.set_mode(Mode.RECOGNIZE)
         self._render_idle(force=True)
 
     def _show_error(self, message: str) -> None:
-        self._step.setText("Kamera tidak siap.")
-        self._status.setText("Kamera bermasalah")
+        self._step.setText(tr("kiosk.camera_error_step", self._language))
+        self._status.setText(tr("kiosk.camera_error", self._language))
         self._detail.setText(message)
         self._status.setStyleSheet(f"color: {theme.DANGER};")
         self._check_in.setEnabled(False)
@@ -515,14 +553,26 @@ class KioskWindow(QWidget):
             logger.exception("Admin panel failed")
             failed = True
         finally:
+            self._config = self._application.config
+            self._language = self._config.ui.language
+            self._retranslate_static()
             self._start_pipeline()
             self._timer.start()
             self._refresh_footer()
         if failed:
-            self._show_error("Menu admin gagal dibuka. Coba lagi.")
+            self._show_error(tr("kiosk.admin_error", self._language))
+
+    def _retranslate_static(self) -> None:
+        self.setWindowTitle(self._config.ui.window_title)
+        self._check_in.setText(tr("common.check_in", self._language))
+        self._check_out.setText(tr("common.check_out", self._language))
+        self._admin.setText(tr("common.admin", self._language))
+        self._retry.setText(tr("common.retry", self._language))
+        self._refresh_clock()
+        self._refresh_footer()
 
     def _refresh_clock(self) -> None:
-        self._clock_label.setText(clock_text(datetime.now().astimezone()))
+        self._clock_label.setText(clock_text(datetime.now().astimezone(), self._language))
 
     def _refresh_footer(self) -> None:
         try:
@@ -531,7 +581,12 @@ class KioskWindow(QWidget):
         except Exception:  # noqa: BLE001 - the footer must never stop the kiosk
             identities = present = 0
         self._footer.setText(
-            f"Database lokal · {identities} wajah terdaftar · {present} hadir hari ini"
+            tr(
+                "kiosk.footer",
+                self._language,
+                identities=identities,
+                present=present,
+            )
         )
 
 

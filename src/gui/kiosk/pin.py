@@ -19,16 +19,23 @@ from src.admin_pin import AdminPinStore, PinAuth, PinFormatError
 from src.database import DatabaseError
 
 from . import theme
+from .i18n import tr
 
 
 class PinDialog(QDialog):
     """Unlock with six digits, or create the first PIN on a new installation."""
 
-    def __init__(self, store: AdminPinStore, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        store: AdminPinStore,
+        parent: QWidget | None = None,
+        language: str = "id",
+    ) -> None:
         super().__init__(parent)
         self._store = store
+        self._language = language
         self._setup = not store.exists
-        self.setWindowTitle("PIN Admin")
+        self.setWindowTitle(tr("pin.unlock_title", self._language))
         self.setModal(True)
         self.setStyleSheet(theme.KIOSK_STYLE)
         self.setMinimumWidth(380)
@@ -36,22 +43,29 @@ class PinDialog(QDialog):
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 22, 24, 22)
         root.setSpacing(12)
-        title = QLabel("Buat PIN admin" if self._setup else "Masukkan PIN admin")
+        title = QLabel(
+            tr("pin.create_title" if self._setup else "pin.unlock_title", self._language)
+        )
         title.setObjectName("KioskTitle")
         title.setStyleSheet("font-size: 22px;")
         root.addWidget(title)
         hint = QLabel(
-            "PIN enam digit melindungi pendaftaran wajah dan data kehadiran."
-            if self._setup
-            else "Hanya admin yang boleh membuka menu ini."
+            tr(
+                "pin.create_hint" if self._setup else "pin.unlock_hint",
+                self._language,
+            )
         )
         hint.setObjectName("KioskDetail")
         hint.setWordWrap(True)
         root.addWidget(hint)
 
-        self._pin = self._pin_field("PIN baru" if self._setup else "PIN")
+        self._pin = self._pin_field(
+            tr("pin.new" if self._setup else "pin.label", self._language)
+        )
         root.addWidget(self._pin)
-        self._confirm = self._pin_field("Ulangi PIN") if self._setup else None
+        self._confirm = (
+            self._pin_field(tr("pin.confirm", self._language)) if self._setup else None
+        )
         if self._confirm is not None:
             root.addWidget(self._confirm)
 
@@ -64,17 +78,24 @@ class PinDialog(QDialog):
 
         actions = QHBoxLayout()
         actions.addStretch(1)
-        cancel = QPushButton("Batal")
+        cancel = QPushButton(tr("common.cancel", self._language))
         cancel.setObjectName("ToolButton")
         cancel.clicked.connect(self.reject)
         actions.addWidget(cancel)
-        submit = QPushButton("Simpan PIN" if self._setup else "Buka")
-        submit.setObjectName("CheckInButton")
+        submit = QPushButton(
+            tr("pin.save" if self._setup else "pin.unlock", self._language)
+        )
+        submit.setObjectName("ToolPrimary")
         submit.clicked.connect(self._submit)
         actions.addWidget(submit)
+        theme.equalise(cancel, submit)
         root.addLayout(actions)
 
         self._pin.setFocus()
+
+    def _say(self, text: str, tone: str = "neutral") -> None:
+        self._message.setText(text)
+        theme.apply_tone(self._message, tone)
 
     def _pin_field(self, placeholder: str) -> QLineEdit:
         field = QLineEdit()
@@ -86,6 +107,7 @@ class PinDialog(QDialog):
         field.setInputMethodHints(
             Qt.InputMethodHint.ImhDigitsOnly | Qt.InputMethodHint.ImhHiddenText
         )
+        field.setAccessibleName(placeholder)
         return field
 
     def _keypad(self) -> QGridLayout:
@@ -95,13 +117,13 @@ class PinDialog(QDialog):
             button = self._key_button(digit)
             button.clicked.connect(lambda _=False, value=digit: self._append(value))
             grid.addWidget(button, (index - 1) // 3, (index - 1) % 3)
-        clear = self._key_button("Hapus")
+        clear = self._key_button(tr("pin.clear", self._language))
         clear.clicked.connect(self._clear)
         grid.addWidget(clear, 3, 0)
         zero = self._key_button("0")
         zero.clicked.connect(lambda: self._append("0"))
         grid.addWidget(zero, 3, 1)
-        ok = self._key_button("OK")
+        ok = self._key_button(tr("pin.ok", self._language))
         ok.clicked.connect(self._submit)
         grid.addWidget(ok, 3, 2)
         return grid
@@ -109,7 +131,6 @@ class PinDialog(QDialog):
     def _key_button(self, text: str) -> QPushButton:
         button = QPushButton(text)
         button.setObjectName("PinKey")
-        button.setMinimumHeight(54)
         return button
 
     def _focused_field(self) -> QLineEdit:
@@ -128,12 +149,12 @@ class PinDialog(QDialog):
         if self._setup:
             pin = self._pin.text()
             if pin != (self._confirm.text() if self._confirm else ""):
-                self._message.setText("Kedua PIN belum sama.")
+                self._say(tr("pin.mismatch", self._language), "warning")
                 return
             try:
                 self._store.set_pin(pin)
             except (PinFormatError, DatabaseError) as exc:
-                self._message.setText(str(exc))
+                self._say(str(exc), "danger")
                 return
             self.accept()
             return
@@ -143,14 +164,14 @@ class PinDialog(QDialog):
             return
         if result is PinAuth.LOCKED:
             remaining = max(1, int(self._store.locked_for()) + 1)
-            self._message.setText(
-                f"Terkunci sementara. Coba lagi dalam {remaining} detik."
+            self._say(
+                tr("pin.locked", self._language, seconds=remaining), "warning"
             )
         elif result is PinAuth.NOT_SET:
-            self._message.setText("PIN belum dibuat. Tutup lalu buka lagi menu admin.")
+            self._say(tr("pin.not_set", self._language), "warning")
         elif result is PinAuth.CORRUPT:
-            self._message.setText("Data PIN rusak. Hubungi admin sistem.")
+            self._say(tr("pin.corrupt", self._language), "danger")
         else:
-            self._message.setText("PIN salah. Coba lagi.")
+            self._say(tr("pin.wrong", self._language), "danger")
         self._pin.clear()
         self._pin.setFocus()

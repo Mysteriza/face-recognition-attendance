@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import sqlite3
 import stat
 import tempfile
@@ -529,6 +530,27 @@ class DerivedFilePermissionTests(unittest.TestCase):
 
         prepare.assert_called_once_with(target)
         self.assertIn("Ana", target.read_text(encoding="utf-8-sig"))
+
+    def test_the_csv_export_neutralises_spreadsheet_formulas(self) -> None:
+        from src.attendance import AttendanceService
+
+        database = FaceDatabase(self.path, busy_timeout_ms=500)
+        self.addCleanup(database.close)
+        database.add_employee("001", "=1+1", [sample(1)])
+        service = AttendanceService(database, load_config().attendance)
+        service.manual_set(
+            "001", "2026-11-19", "09:00", None, "@SUM(1+1)"
+        )
+        target = Path(self._directory.name) / "attendance" / "2026-11.csv"
+        service.export_csv(target, date(2026, 11, 19), date(2026, 11, 19))
+
+        with target.open(encoding="utf-8-sig", newline="") as handle:
+            rows = list(csv.reader(handle))
+        header, row = rows[0], rows[1]
+        name = row[header.index("full_name")]
+        note = row[header.index("note")]
+        self.assertEqual(name, "'=1+1")
+        self.assertEqual(note, "'@SUM(1+1)")
 
 
 if __name__ == "__main__":

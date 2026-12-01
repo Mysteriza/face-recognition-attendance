@@ -24,11 +24,99 @@ FACEID_PASSPHRASE environment variable.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import logging
+import os
 import signal
+import subprocess
 import sys
 from datetime import date, datetime
 from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parent
+VENV_DIR = PROJECT_ROOT / ".venv"
+REQUIRED_MODULES = (
+    "cv2",
+    "yaml",
+    "numpy",
+    "PySide6",
+    "cryptography",
+    "insightface",
+    "onnxruntime",
+)
+_BOOTSTRAP_MARKER = "FACEID_BOOTSTRAPPED"
+
+
+def venv_python() -> Path:
+    """Interpreter inside this project's private environment."""
+    if sys.platform.startswith("win"):
+        return VENV_DIR / "Scripts" / "python.exe"
+    return VENV_DIR / "bin" / "python"
+
+
+def missing_modules() -> list[str]:
+    """Third-party modules that are not importable in this interpreter."""
+    missing: list[str] = []
+    for name in REQUIRED_MODULES:
+        try:
+            found = importlib.util.find_spec(name)
+        except (ImportError, ValueError):
+            found = None
+        if found is None:
+            missing.append(name)
+    return missing
+
+
+def _installer() -> int:
+    print("First run: setting up the private environment. This may take a few minutes.")
+    print("The face model, about 120 MB, is downloaded once.")
+    sys.stdout.flush()
+    result = subprocess.run(
+        [sys.executable, str(PROJECT_ROOT / "install.py")],
+        cwd=PROJECT_ROOT,
+        check=False,
+    )
+    return result.returncode
+
+
+def ensure_environment() -> None:
+    """Install missing dependencies, then re-enter the project's own interpreter."""
+    missing = missing_modules()
+    if not missing:
+        return
+    if os.environ.get(_BOOTSTRAP_MARKER) == "1":
+        print(
+            "Setup finished, but these modules are still missing: "
+            + ", ".join(missing)
+            + ". Run `python install.py` and read the error above.",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+
+    print("Missing Python modules: " + ", ".join(missing))
+    code = _installer()
+    if code != 0:
+        raise SystemExit(code)
+
+    target = venv_python()
+    if not target.is_file():
+        print(f"The installer did not create {target}.", file=sys.stderr)
+        raise SystemExit(1)
+    if Path(sys.prefix).resolve() == VENV_DIR.resolve():
+        return
+
+    env = os.environ.copy()
+    env[_BOOTSTRAP_MARKER] = "1"
+    result = subprocess.run(
+        [str(target), str(PROJECT_ROOT / "main.py"), *sys.argv[1:]],
+        cwd=PROJECT_ROOT,
+        env=env,
+        check=False,
+    )
+    raise SystemExit(result.returncode)
+
+
+ensure_environment()
 
 from config import ConfigError, load_config
 from src.application import Application

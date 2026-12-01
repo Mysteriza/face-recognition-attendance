@@ -2,19 +2,16 @@
 
 **English** | [Bahasa Indonesia](README.id.md)
 
-> **Learning project.** Built to study face recognition and attendance rules. It is
-> not a product, not certified for payroll or disciplinary decisions, and not a
-> substitute for a supervised check-in.
+> **Learning project.** Built to study face recognition and attendance rules. It is not
+> a product, not certified for payroll or discipline, and not a substitute for a human.
 
-A single full-screen kiosk for a Raspberry Pi 4 with 4 GB of RAM. The camera watches
-the doorway, one face is confirmed at a time, and the employee presses CHECK-IN or
-CHECK-OUT. Everything stays on the machine: no cloud, no account, no network after the
-face model is downloaded once.
+A full-screen kiosk for a Raspberry Pi 4 with 4 GB of RAM. The camera watches the
+doorway, one face is confirmed at a time, and the employee presses CHECK-IN or CHECK-OUT.
+Everything stays local: no cloud, no account, no network after the one model download.
 
 ## Screenshots
 
-The kiosk capture leaves the camera idle so no face is shown. Admin screens use
-fictitious names and attendance rows.
+Kiosk capture leaves the camera idle; admin screens use fictitious names and rows.
 
 ![Kiosk start screen](screenshots/kiosk.png)
 
@@ -30,83 +27,114 @@ fictitious names and attendance rows.
 
 ## What it does
 
-- **Press a mode, then scan.** CHECK-IN or CHECK-OUT arms the camera. One confirmed live
-  face is saved automatically, then the buttons unlock for the next person. More than one
-  face in frame means nothing is saved.
+- **Recognition before a click.** The camera scans continuously and labels faces with
+  name and confidence. CHECK-IN or CHECK-OUT arms the automatic save; more than one face
+  in frame means nothing is saved, and the buttons unlock for the next person.
 - **Late compensation.** The shipped hours are 09:00 to 17:00 with a 10-minute grace
   period, so the check-in cutoff is 09:10. Arriving at 09:20 records 10 late minutes and
   the kiosk refuses a check-out before 17:10.
 - **No duplicates.** Check-in and check-out are each written once per day. A second
   attempt shows the time already recorded.
 - **Admin behind a PIN.** The admin menu registers faces, opens the attendance list, and
-  writes a manual day with a required reason. An early check-out needs an explicit
-  admin override and is written to the audit log.
+  writes a manual day with a required reason. Selected rows turn green; one row can be
+  edited, one or many can be deleted. An early check-out needs an admin override and is audited.
 - **Encrypted local storage.** Names, face embeddings, attendance notes, and the admin
   PIN hash are encrypted with AES-GCM. The database key and every copy of the database
   are owner-only.
 - **Designed for weak hardware.** A 4 GB board gets the `sbc` profile: 256-pixel
-  detector, one inference thread, detection every fourth frame, 20 FPS camera.
+  detector, one inference thread, detection every fourth frame, 20 FPS camera, and ONNX
+  Runtime worker threads that sleep instead of spinning between frames.
 
 ## How it works
 
 1. An administrator opens ADMIN, enters the PIN, and records a person in five guided
-   poses. The program stores numerical fingerprints, never a photo.
-2. The employee presses CHECK-IN or CHECK-OUT. The camera starts scanning and boxes
-   follow every face in view.
-3. When exactly one face is confirmed, the attendance row is written automatically and
-   the buttons unlock for the next person. A duplicate, an early check-out, or a photo
-   shows a clear message instead of writing.
+   poses, with a moving head diagram showing each turn or tilt. No photo is stored.
+2. The camera scans continuously; boxes follow every face, even before a button is pressed.
+3. The employee presses CHECK-IN or CHECK-OUT, then the kiosk arms the save. When
+   exactly one face is confirmed, the row is written automatically and the buttons
+   unlock for the next person. A duplicate, an early check-out, or a photo shows a
+   clear message instead of writing.
 4. The result stays on screen for six seconds while the camera is idle, then the screen
    returns to the start state.
 
 The desktop dashboard that used to ship with this project has been removed. The kiosk
 is the only GUI.
 
-## Install
-
-You need Python 3.11 to 3.14, about 1.2 GB of free disk, and a webcam. Linux, Windows,
-and macOS work, but the supported deployment is 64-bit Raspberry Pi OS Trixie with
-Python 3.13.
+## Quick start
 
 ```bash
-python install.py
+python main.py
 ```
 
-On Linux use `python3 install.py`. The script creates `.venv`, installs the pinned
-requirements, prepares the folders, creates the encryption key, downloads the
-`buffalo_s` model once, and runs a self-check. It is safe to run again.
+On Linux, macOS, and Raspberry Pi use `python3 main.py`.
 
-The upper bound is ONNX Runtime: the pinned build publishes wheels up to CPython 3.14,
-not 3.15. If `python3` is newer, point the installer at a supported interpreter:
+The first run checks Python and platform, creates `.venv`, installs pinned dependencies
+(about 200 MB), downloads the model (about 120 MB, once), creates key/database/settings,
+then opens the kiosk. Internet is needed once; later starts open in seconds.
+
+A half-installed or copied `.venv` is repaired or rebuilt, and `install.py` remains for
+an explicit setup. The only OS package you may need provides `venv`; see below.
+
+## Install by system
+
+You need Python 3.11 to 3.14 and a webcam. Python 3.15 is not supported yet because the
+pinned ONNX Runtime build has no wheel for it; use 3.12 or 3.13 in that case.
+
+### Windows 10 and 11
+
+Install Python 3.12 or 3.13 from [python.org](https://www.python.org/downloads/) and tick
+**Add python.exe to PATH**. Open PowerShell in the project folder and run:
+
+```powershell
+python main.py
+```
+
+If `python` is not found, use `py -3.12 main.py`. Allow the camera in
+**Settings > Privacy > Camera**. No virtualenv command or administrator shell is needed.
+
+### Linux
+
+Ubuntu and Debian:
 
 ```bash
-python3.12 install.py
+sudo apt update && sudo apt install python3 python3-venv
+python3 main.py
 ```
+
+Fedora: `sudo dnf install python3`, then `python3 main.py`. If `python3 --version` is
+3.15 or newer, call a supported interpreter explicitly, for example `python3.12 main.py`.
+
+### macOS
+
+Install Python 3.12 or 3.13 from [python.org](https://www.python.org/downloads/) or with
+`brew install python@3.13`, then run `python3 main.py`. Allow camera access when macOS
+asks. If Homebrew is not linked as `python3`, use `python3.13 main.py`.
 
 ### Raspberry Pi 4
 
-Use **64-bit Raspberry Pi OS Trixie** and install the venv package first:
+Use **64-bit Raspberry Pi OS Trixie**, which ships Python 3.13:
 
 ```bash
-sudo apt install python3-venv
-python3 install.py
+sudo apt update && sudo apt install python3-venv
+python3 main.py
 ```
 
-`install.py` rejects 32-bit ARM, Python older than 3.12 on ARM, and glibc older than
-2.39, because the pinned wheels and PySide6 6.12 need them. The board picks the `sbc`
-profile automatically. Delete `settings.json` when moving the project from another
-machine, or its pinned detector size overrides the board profile.
+The board gets the `sbc` profile automatically. Delete `settings.json` when moving the
+project from another machine. Enable network time or fit an RTC, use a good power supply
+and active cooling, and prefer a USB SSD for the database.
 
-A Pi has no battery-backed clock. Enable network time or fit an RTC before using the
-attendance rules; otherwise a power cut records the wrong hours. Use a good power
-supply and active cooling. A USB SSD is safer for the database than a microSD card.
+To start at login, copy `deploy/faceid-kiosk.service` to `~/.config/systemd/user/`, fix
+its two paths, then run `systemctl --user enable --now faceid-kiosk.service`.
 
-To start the kiosk at login, copy `deploy/faceid-kiosk.service` to
-`~/.config/systemd/user/`, fix its two paths, then run:
+### If setup stops
 
-```bash
-systemctl --user enable --now faceid-kiosk.service
-```
+| Symptom | What to do |
+| --- | --- |
+| `python` not found | Install Python, or use `py -3.12 main.py` on Windows |
+| Python 3.15 or newer | Run `python3.12 main.py` or another supported interpreter |
+| `No module named venv` | Debian/Ubuntu/Pi: `sudo apt install python3-venv` |
+| Download fails | Check the network, then run `python main.py` again |
+| Camera does not open | Close other camera apps and check OS camera permission |
 
 ## Using it
 
@@ -115,10 +143,10 @@ python main.py
 ```
 
 `python main.py kiosk` is the same command. The screen starts with both buttons ready.
-Press CHECK-IN, stand in front of the camera, and wait for the automatic save. The screen
-shows each step, how many faces are visible, the match progress, and the exact reason
-when a save is refused. Press BATAL to stop a scan; an armed scan expires after 30
-seconds so it cannot stay ready for the wrong person.
+Press CHECK-IN, stand in front of the camera, and wait for the automatic save. Green
+means saved, amber means a warning or duplicate, and red means it was refused. The screen
+shows the visible faces, match progress, and the exact reason. Press BATAL to stop a
+scan; an armed scan expires after 30 seconds so it cannot stay ready for the wrong person.
 
 The first time an administrator presses ADMIN, the screen asks for a six-digit PIN. You
 can provision it before the first run:
@@ -137,9 +165,11 @@ Forgot the PIN:
 python main.py admin-pin --reset
 ```
 
-The admin menu has four actions: today's attendance list, manual attendance entry, face
-registration, and leaving the menu. The list can export the selected month to CSV and
-delete a wrong row; both actions are audited.
+The admin menu covers attendance, manual entry, face registration, language, and leaving.
+Change language from ADMIN > Ganti bahasa / Language. Click a row to highlight it, then
+Edit baris; use Ctrl+click, Shift+click, or Pilih semua to mark several rows and
+Hapus N baris removes them together. A double-click opens the editor. Export, edit, and
+delete are audited.
 
 ### Maintenance commands
 

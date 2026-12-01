@@ -7,19 +7,25 @@ import tempfile
 import unittest
 from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QCoreApplication, QEvent
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QCoreApplication, QEvent, QTime
+from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
 
 from config import AttendanceConfig, DatabaseConfig, load_config
 from src.application import Application
 from src.attendance import AttendanceOutcome, AttendanceResult, AttendanceService
 from src.database import AttendanceEntry
 from src.face_recognizer import FaceState, FrameRecognition, RecognizedFace
-from src.gui.kiosk.state import KioskPrompt, describe_result, select_candidate
-from src.gui.kiosk.window import KioskWindow
+from src.gui.kiosk.state import (
+    KioskPrompt,
+    describe_result,
+    result_step,
+    select_candidate,
+)
+from src.gui.kiosk.window import KioskWindow, armed_scan_config, idle_scan_config
 from src.presentation import PresentationVerdict, SpoofLevel
 from tests.support import make_face
 
@@ -87,6 +93,13 @@ class KioskThemeTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertLessEqual(abs(red - green), 4)
                 self.assertLessEqual(abs(green - blue), 4)
+
+    def test_the_action_colour_keeps_white_text_readable(self) -> None:
+        from src.gui.kiosk import theme
+
+        for background in (theme.ACCENT, theme.ACCENT_HOVER, theme.ACCENT_PRESSED):
+            with self.subTest(background=background):
+                self.assertGreaterEqual(_contrast("#ffffff", background), 4.5)
 
     def test_text_and_state_colours_meet_wcag_aa(self) -> None:
         from src.gui.kiosk import theme
@@ -175,6 +188,14 @@ class ResultCopyTests(unittest.TestCase):
         text = describe_result(AttendanceResult(AttendanceOutcome.PHOTO_REJECTED))
         self.assertIn("foto", text.lower())
 
+    def test_the_next_step_matches_the_outcome(self) -> None:
+        early = AttendanceResult(AttendanceOutcome.TOO_EARLY, entry())
+        self.assertIn("jam wajib", result_step(early))
+        recorded = AttendanceResult(AttendanceOutcome.RECORDED, entry())
+        self.assertIn("CHECK-IN", result_step(recorded))
+        english = result_step(early, "en")
+        self.assertIn("Too early", english)
+
 
 class KioskWindowTests(unittest.TestCase):
     @classmethod
@@ -184,9 +205,10 @@ class KioskWindowTests(unittest.TestCase):
         cls._directory = tempfile.TemporaryDirectory()
         base = load_config()
         cls.config = base.replace(
+            source_path=Path(cls._directory.name) / "config.yaml",
             database=DatabaseConfig(
                 path=str(Path(cls._directory.name) / "faces.db")
-            )
+            ),
         )
 
     @classmethod
@@ -235,11 +257,36 @@ class KioskWindowTests(unittest.TestCase):
         gate = PinDialog(store)
         manual = ManualAttendanceDialog(self.application)
         try:
-            self.assertEqual(gate.windowTitle(), "PIN Admin")
-            self.assertEqual(manual.windowTitle(), "Input manual")
+            self.assertEqual(gate.windowTitle(), "Masukkan PIN admin")
+            self.assertEqual(manual.windowTitle(), "Input manual kehadiran")
         finally:
             gate.deleteLater()
             manual.deleteLater()
+
+    def test_the_pose_guide_paints_every_stage(self) -> None:
+        from src.gui.kiosk.pose_guide import PoseGuide
+
+        guide = PoseGuide()
+        guide.resize(200, 240)
+        for stage in ("Front", "Turn left", "Turn right", "Tilt", "Closer"):
+            guide.set_stage(stage)
+            self.assertFalse(guide.grab().isNull())
+        guide.deleteLater()
+
+    def test_the_language_dialog_switches_the_kiosk(self) -> None:
+        from src.gui.kiosk.admin import LanguageDialog
+
+        dialog = LanguageDialog(self.application)
+        dialog._choose("en")
+        self.assertEqual(self.application.config.ui.language, "en")
+
+        self.window._config = self.application.config
+        self.window._language = "en"
+        self.window._render_idle(force=True)
+        self.assertEqual(self.window._status.text(), "Ready for attendance")
+        self.assertEqual(self.window._check_in.text(), "CHECK-IN")
+        self.assertEqual(self.window._admin.text(), "ADMIN")
+        dialog.deleteLater()
 
     def test_the_pin_dialog_creates_and_unlocks(self) -> None:
         from PySide6.QtWidgets import QDialog
@@ -263,7 +310,11 @@ class KioskWindowTests(unittest.TestCase):
         unlock.deleteLater()
 
     def test_the_new_admin_views_build_without_a_camera(self) -> None:
-        from src.gui.kiosk.admin import AdminAttendanceDialog, AdminEnrollmentDialog
+        from src.gui.kiosk.admin import (
+            AdminAttendanceDialog,
+            AdminEnrollmentDialog,
+            AdminMenuDialog,
+        )
         from src.gui.kiosk.attendance_view import AttendancePanel
         from src.gui.kiosk.enrollment_view import EnrollmentPanel
 
@@ -277,14 +328,193 @@ class KioskWindowTests(unittest.TestCase):
 
         attendance_dialog = AdminAttendanceDialog(self.application)
         enrollment_dialog = AdminEnrollmentDialog(self.application)
+        menu_dialog = AdminMenuDialog(self.application)
         try:
             self.assertEqual(attendance_dialog.windowTitle(), "Daftar hadir")
             self.assertEqual(enrollment_dialog.windowTitle(), "Registrasi wajah")
+            self.assertEqual(menu_dialog.windowTitle(), "Menu Admin")
         finally:
             enrollment_dialog.close()
+            menu_dialog.deleteLater()
             attendance_dialog.deleteLater()
             enrollment.deleteLater()
             panel.deleteLater()
+
+    def test_idle_scan_never_undoes_a_slow_tier(self) -> None:
+        from config import RecognitionConfig
+
+        slow = RecognitionConfig(detection_interval=4, embedding_interval_seconds=1.0)
+        idle = idle_scan_config(slow)
+        self.assertEqual(idle.detection_interval, 4)
+        self.assertEqual(idle.embedding_interval_seconds, 1.0)
+        dense = idle_scan_config(
+            RecognitionConfig(detection_interval=1, embedding_interval_seconds=0.1)
+        )
+        self.assertEqual(dense.detection_interval, 3)
+        self.assertEqual(dense.embedding_interval_seconds, 0.75)
+
+    def test_an_armed_scan_reacts_on_every_frame(self) -> None:
+        from config import RecognitionConfig
+
+        armed = armed_scan_config(
+            RecognitionConfig(detection_interval=4, embedding_interval_seconds=1.0)
+        )
+        self.assertEqual(armed.detection_interval, 1)
+        self.assertEqual(armed.embedding_interval_seconds, 0.3)
+
+    def test_attendance_selection_enables_edit_and_shows_the_row(self) -> None:
+        from src.database import FaceSample
+        from src.gui.kiosk.attendance_view import AttendancePanel
+        from tests.support import unit_vector
+
+        self.application.database.add_employee(
+            "001", "Ana", [FaceSample(embedding=unit_vector(1, 8))]
+        )
+        self.application.attendance.manual_set(
+            "001", self.application.attendance.today(), "09:20", "17:10", "koreksi"
+        )
+        panel = AttendancePanel(self.application, on_edit=lambda: None)
+        panel._table.selectRow(0)
+        chosen = panel.selected_entry()
+        assert chosen is not None
+        self.assertTrue(panel._edit.isEnabled())
+        self.assertIn("001", panel._selection.text())
+        panel.refresh()
+        again = panel.selected_entry()
+        assert again is not None
+        self.assertEqual(again.attendance_id, chosen.attendance_id)
+        panel.deleteLater()
+
+    def test_buttons_in_one_dialog_share_a_height(self) -> None:
+        from src.gui.kiosk.admin import AdminAttendanceDialog, AdminMenuDialog
+
+        for dialog, expected in (
+            (AdminAttendanceDialog(self.application), 46),
+            (AdminMenuDialog(self.application), 58),
+        ):
+            with self.subTest(dialog=dialog.windowTitle()):
+                dialog.show()
+                QApplication.processEvents()
+                heights = {button.height() for button in dialog.findChildren(QPushButton)}
+                self.assertEqual(heights, {expected})
+            dialog.close()
+            dialog.deleteLater()
+
+    def test_manual_early_checkout_names_the_due_time_once(self) -> None:
+        from src.database import FaceSample
+        from src.gui.kiosk.manual import ManualAttendanceDialog
+        from tests.support import unit_vector
+
+        self.application.database.add_employee(
+            "001", "Ana", [FaceSample(embedding=unit_vector(1, 8))]
+        )
+        dialog = ManualAttendanceDialog(self.application)
+        dialog._check_in.setTime(QTime(9, 20))
+        dialog._check_out.setTime(QTime(17, 0))
+        dialog._note.setText("koreksi")
+        dialog._save()
+        text = dialog._message.text()
+        self.assertIn("Wajib check-out pukul 17:10", text)
+        self.assertEqual(text.count("17:10"), 1)
+        dialog.deleteLater()
+
+    def test_a_footer_pair_is_the_same_width(self) -> None:
+        from src.gui.kiosk.manual import ManualAttendanceDialog
+
+        dialog = ManualAttendanceDialog(self.application)
+        dialog.show()
+        QApplication.processEvents()
+        footer = [
+            button
+            for button in dialog.findChildren(QPushButton)
+            if button.objectName() in ("ToolButton", "ToolPrimary")
+        ]
+        self.assertEqual(len(footer), 2)
+        self.assertEqual(footer[0].width(), footer[1].width())
+        dialog.close()
+        dialog.deleteLater()
+
+    def test_select_all_enables_bulk_delete_and_blocks_edit(self) -> None:
+        from src.database import FaceSample
+        from src.gui.kiosk.attendance_view import AttendancePanel
+        from tests.support import unit_vector
+
+        for index, name in ((1, "Ana"), (2, "Budi")):
+            self.application.database.add_employee(
+                f"{index:03d}", name, [FaceSample(embedding=unit_vector(index, 8))]
+            )
+            self.application.attendance.manual_set(
+                f"{index:03d}", self.application.attendance.today(), "09:20", "17:10", "koreksi"
+            )
+        panel = AttendancePanel(self.application, on_edit=lambda: None)
+        panel._select_all.click()
+        self.assertEqual(len(panel.selected_entries()), 2)
+        self.assertFalse(panel._edit.isEnabled())
+        self.assertTrue(panel._delete.isEnabled())
+        self.assertEqual(panel._delete.text(), "Hapus 2 baris")
+        self.assertIn("2 baris dipilih", panel._selection.text())
+        self.assertEqual(panel._select_all.text(), "Batalkan pilihan")
+        panel._select_all.click()
+        self.assertEqual(panel.selected_entries(), [])
+        panel.deleteLater()
+
+    def test_deleting_several_rows_removes_every_one(self) -> None:
+        from src.database import FaceSample
+        from src.gui.kiosk.attendance_view import AttendancePanel
+        from tests.support import unit_vector
+
+        for index, name in ((1, "Ana"), (2, "Budi")):
+            self.application.database.add_employee(
+                f"{index:03d}", name, [FaceSample(embedding=unit_vector(index, 8))]
+            )
+            self.application.attendance.manual_set(
+                f"{index:03d}", self.application.attendance.today(), "09:20", "17:10", "koreksi"
+            )
+        panel = AttendancePanel(self.application, on_edit=lambda: None)
+        panel._table.selectAll()
+        with mock.patch(
+            "src.gui.kiosk.attendance_view.QMessageBox.question",
+            return_value=QMessageBox.StandardButton.Yes,
+        ):
+            panel._delete_selected()
+        self.assertEqual(self.application.attendance.day(), [])
+        self.assertEqual(panel._table.rowCount(), 0)
+        self.assertIn("2 baris dihapus", panel._message.text())
+        panel.deleteLater()
+
+    def test_the_edit_dialog_starts_from_the_selected_row(self) -> None:
+        from src.database import FaceSample
+        from src.gui.kiosk.manual import ManualAttendanceDialog
+        from tests.support import unit_vector
+
+        self.application.database.add_employee(
+            "001", "Ana", [FaceSample(embedding=unit_vector(1, 8))]
+        )
+        self.application.attendance.manual_set(
+            "001", self.application.attendance.today(), "09:20", "17:10", "koreksi"
+        )
+        entry = self.application.attendance.day()[0]
+        dialog = ManualAttendanceDialog(self.application, entry=entry)
+        try:
+            self.assertEqual(dialog.windowTitle(), "Edit kehadiran")
+            self.assertFalse(dialog._employee.isEnabled())
+            self.assertFalse(dialog._date.isEnabled())
+            self.assertEqual(dialog._note.text(), "koreksi")
+        finally:
+            dialog.deleteLater()
+
+    def test_cancel_works_after_registration_is_complete(self) -> None:
+        from src.gui.kiosk.enrollment_view import EnrollmentPanel
+
+        enrollment = EnrollmentPanel(self.application)
+        enrollment._finish_capture()
+        self.assertTrue(enrollment._save_button.isEnabled())
+        self.assertTrue(enrollment._cancel_button.isEnabled())
+        enrollment._cancel_capture()
+        self.assertFalse(enrollment._save_button.isEnabled())
+        self.assertTrue(enrollment._start_button.isEnabled())
+        self.assertIn("Dibatalkan", enrollment._status.text())
+        enrollment.deleteLater()
 
     def _seat_employee(self) -> None:
         from src.database import FaceSample
@@ -327,6 +557,16 @@ class KioskWindowTests(unittest.TestCase):
         self.window._tick()
         self.assertIsNone(self.window._armed)
         self.assertIn("Waktu pindai habis", self.window._status.text())
+
+    def test_a_face_is_recognised_before_check_in_without_saving(self) -> None:
+        self._seat_employee()
+        frame = FrameRecognition(faces=(recognized(),))
+        self.window._handle_recognition(frame, now=1.0)
+        self.assertEqual(self.window._attendance.day("2026-11-16"), [])
+        self.assertEqual(self.window._status.text(), "Ana")
+        self.assertIn("Klik CHECK-IN", self.window._detail.text())
+        self.assertTrue(self.window._check_in.isEnabled())
+        self.assertIsNone(self.window._armed)
 
     def test_auto_save_waits_when_more_than_one_face_is_visible(self) -> None:
         self._seat_employee()
@@ -399,8 +639,9 @@ class KioskWindowTests(unittest.TestCase):
         faces = (recognized(), recognized(FaceState.UNKNOWN))
         overlays = self.window._overlays(FrameRecognition(faces=faces))
         self.assertEqual(len(overlays), 2)
-        self.assertEqual(overlays[0].color, "#9ac7a6")
-        self.assertEqual(overlays[1].color, "#e0b36a")
+        self.assertIn("%", overlays[0].label)
+        self.assertEqual(overlays[0].color, "#5fd39a")
+        self.assertEqual(overlays[1].color, "#f0b95a")
 
     def test_a_manual_day_is_saved_from_the_dialog(self) -> None:
         from PySide6.QtWidgets import QDialog

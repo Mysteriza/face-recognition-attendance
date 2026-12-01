@@ -286,7 +286,9 @@ and the app writes three more copies of the same data.
 The WAL and the backup used to inherit `Authenticated Users: Modify` from their folder,
 which exposed the same rows the database file was being protected from. The CSV export
 is not encrypted, so its permissions are the only thing between a full name and another
-account on the machine.
+account on the machine. A cell that starts with `=`, `+`, `-`, `@`, a tab, or a carriage
+return is prefixed with an apostrophe, so a name or note cannot become a spreadsheet
+formula when the file is opened in Excel or LibreOffice.
 
 ### 4.4 Attendance rules
 
@@ -350,16 +352,17 @@ the key that was in force when they were taken.
 
 `python main.py` opens the kiosk full screen. It is the only GUI in the project:
 
-- the pipeline starts in `Mode.IDLE`: the camera preview runs, but detection and
-  embedding do not, so an unattended Pi stays close to idle;
-- pressing CHECK-IN or CHECK-OUT arms the scan: the session resets, the mode becomes
-  `RECOGNIZE`, and the armed button changes to BATAL; an armed scan expires after 30
-  seconds so it cannot stay ready for the wrong person;
-- while armed, the kiosk uses a faster scan profile than the tier: detection at most
-  every second frame and embedding at most every 0.5 seconds, so boxes follow a moving
-  face without running inference all day;
-- every face gets a box and a label; only a frame with exactly one face, confirmed and
-  not flagged by the presentation check, can save. The face must stay alone for 350 ms
+- recognition runs continuously, even before a button is pressed, so the screen shows
+  that the camera and model work. Idle scanning uses a lighter profile (detection every
+  third frame, embedding at most every 0.75 seconds) to keep the Pi cool;
+- pressing CHECK-IN or CHECK-OUT arms the save: the kiosk switches to the faster scan
+  session, resets its tracks, and the armed button changes to BATAL; an armed scan
+  expires after 30 seconds so it cannot stay ready for the wrong person;
+- while armed, detection runs on every frame and embedding at most every 0.3 seconds, so
+  boxes stay on a moving face and the save arrives quickly;
+- every face gets a box and a label; a recognised face shows the calibrated confidence
+  next to its name, and only a frame with exactly one face, confirmed and not flagged by
+  the presentation check, can save. The face must stay alone for 350 ms
   before the write, which avoids saving while a second person is stepping out;
 - the row is written automatically after the scan, then the pipeline returns to
   `Mode.IDLE` for six seconds and both buttons unlock;
@@ -370,7 +373,13 @@ the key that was in force when they were taken.
 
 The admin button releases the camera, opens a PIN gate, and only then shows the menu.
 The menu uses `AttendancePanel` for the list and `EnrollmentPanel` for the five-pose
-registration; both live in `src/gui/kiosk/` and share the same camera pipeline. The PIN
+registration; both live in `src/gui/kiosk/` and share the same camera pipeline. A selected
+row keeps its highlight across a refresh and is shown in a status line above the table.
+The table uses `ExtendedSelection`, so Ctrl+click, Shift+click, Ctrl+A, and **Pilih semua**
+mark several rows; **Edit baris** stays disabled unless exactly one is selected, while
+**Hapus N baris** deletes the marked set through the same audited `delete` call per row.
+**Edit baris** (or a double-click) reopens that day in `ManualAttendanceDialog` with the
+employee and date locked, and the save goes through the same audited `manual_set` path. The PIN
 is a scrypt hash with a salt in the `admin_credentials` row, encrypted with the same database key as the
 names; the failure count and lockout timestamp live in that row, so a restart does not
 clear a lockout. Five wrong attempts lock the keypad for 60 seconds and the menu closes
@@ -581,7 +590,7 @@ There is no settings screen. The keys below are the contract for `settings.json`
 | `recognition.embedding_interval_seconds` | 0.5 | Re-embed a tracked face at most this often |
 | `recognition.track_max_age_seconds` | 1.5 | How long a track survives without a detection |
 | `registration.samples` | 5 | Poses captured per identity (1 to 5) |
-| `registration.capture_interval_seconds` | 0.4 | Minimum time between accepted samples |
+| `registration.capture_interval_seconds` | 0.2 | Minimum time between accepted samples |
 | `registration.min_sample_consistency` | 0.50 | Reject a sample that does not fit the set |
 | `registration.duplicate_similarity_threshold` | 0.60 | Refuse a face that already exists |
 | `quality.min_face_size_px` | 120 | Small faces give unreliable embeddings |
@@ -604,11 +613,12 @@ There is no settings screen. The keys below are the contract for `settings.json`
 | `camera.index` | 0 | Second webcam |
 | `camera.width` / `height` | 640 / 480 | Higher resolution costs inference time, not accuracy |
 | `camera.backend` | auto | `dshow`, `msmf` (Windows), `v4l2` (Linux) |
-| `camera.requested_fps` | 60 | What the app asks the camera for; the tier overrides it |
+| `camera.requested_fps` | 30 | What the app asks the camera for; the tier overrides it |
 | `model.det_size` | 320x320 | Bigger finds smaller faces, much slower |
-| `model.intra_op_threads` | 2 | Keep at or below the physical core count |
+| `model.intra_op_threads` | 2 | Keep at or below the physical core count; CPU sessions disable thread spinning so idle cores sleep |
 | `model.providers` | `[auto]` | `auto`, `directml`, `cuda`, `openvino`, `cpu`, or a provider name |
 | `ui.window_title` | Face ID | Text in the kiosk window title |
+| `ui.language` | id | `id` or `en`; can also be changed from the admin menu |
 | `performance.profile` | auto | Force `minimal`, `low`, `balanced`, or `high` |
 
 ---
@@ -643,7 +653,7 @@ and recognition. That is what makes the two embeddings comparable.
 
 ```
 main.py                 CLI entry point and commands
-install.py              one-shot setup (venv, dependencies, key, model, self-check)
+install.py              setup and repair (venv, dependencies, key, model, self-check)
 config.py               configuration schema, validation, loading
 config.yaml             documented baseline values
 src/
@@ -673,6 +683,7 @@ src/
   sysmetrics.py         process and machine CPU/RAM sampling
   benchmark.py          measured performance report, provider comparison
   gui/kiosk/            the only UI: kiosk window, PIN gate, admin views, enrollment
+  gui/kiosk/i18n.py     Indonesian and English catalogue for every visible string
 tests/                  unit tests, with doubles for the model and the camera
 deploy/                 systemd user unit for the kiosk
 ```
@@ -689,7 +700,8 @@ ignored by git.
 | --- | --- |
 | `Camera index 0 could not be opened` | In use by another app, blocked by OS privacy settings, or a different index. Run `python main.py status` |
 | `onnxruntime is not usable` | Reinstall inside the venv: `pip install --force-reinstall onnxruntime` |
-| `Model download failed` | Network or proxy. Re-run `install.py`; the partial file resumes |
+| `Model download failed` | Network or proxy. Re-run `python main.py`; the partial file resumes |
+| `main.py` found a broken venv | It replaces the incomplete `.venv` and reinstalls the pinned packages |
 | `This database holds embeddings from 'X'` | You changed `model.name`. Restore the old pack, or start a fresh database |
 | `is encrypted, but no key was supplied` | Put `database/face_key.bin` back, or set `FACEID_PASSPHRASE` |
 | `Wrong passphrase for this database key` | The key file is wrapped with a passphrase you did not match |
@@ -709,7 +721,7 @@ ignored by git.
 ### 11.1 Checks
 
 ```bash
-python -m unittest discover                                  # 421 tests, no camera or model needed
+python -m unittest discover                                  # 448 tests, no camera or model needed
 uv tool run ruff check . --exclude .venv                     # lint
 uv tool run pyright                                          # types
 uv tool run vulture main.py config.py src tests --min-confidence 80   # dead code
@@ -735,6 +747,8 @@ widget tree alive.
 - a `QImage` built from a NumPy buffer is copied unless the caller keeps the reference
   (the live view keeps it, to avoid a copy per frame);
 - every colour comes from `src/gui/kiosk/theme.py`; widgets never hard-code one;
+- buttons use three sizes only: 44 px tools, 56 px menu keys, 72 px kiosk actions, and a
+  footer pair is widened to match before it is shown;
 - `with sqlite3.connect(...)` does not close the connection: always close it;
 - a value that identifies a person is encrypted in `src/database.py`, never at a call
   site;

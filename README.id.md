@@ -30,83 +30,121 @@ memakai nama dan baris absensi fiktif.
 
 ## Kemampuan
 
-- **Tekan mode, lalu pindai.** CHECK-IN atau CHECK-OUT mengaktifkan kamera. Satu wajah
-  hidup yang terkonfirmasi disimpan otomatis, lalu tombol aktif lagi untuk orang
-  berikutnya. Jika ada lebih dari satu wajah di frame, tidak ada yang disimpan.
+- **Pengenalan sebelum klik.** Kamera memindai terus-menerus dan memberi nama serta
+  confidence pada wajah. CHECK-IN atau CHECK-OUT menyiapkan penyimpanan otomatis; lebih
+  dari satu wajah berarti tidak ada yang disimpan, dan tombol aktif untuk orang berikutnya.
 - **Kompensasi keterlambatan.** Jam kerja bawaan 09:00 sampai 17:00 dengan toleransi 10
   menit, jadi batas check-in 09:10. Masuk 09:20 mencatat telat 10 menit dan kiosk
   menolak check-out sebelum 17:10.
 - **Tanpa duplikat.** Check-in dan check-out masing-masing ditulis sekali per hari.
   Percobaan kedua menampilkan jam yang sudah tercatat.
 - **Admin di balik PIN.** Menu admin mendaftarkan wajah, membuka daftar hadir, dan
-  menulis absensi manual dengan alasan wajib. Check-out lebih awal memerlukan override
-  admin eksplisit dan masuk audit log.
+  menulis absensi manual dengan alasan wajib. Baris yang dipilih disorot hijau; satu baris
+  bisa diedit, satu atau banyak baris bisa dihapus. Check-out lebih awal memerlukan
+  override admin dan masuk audit.
 - **Penyimpanan lokal terenkripsi.** Nama, embedding wajah, catatan absensi, dan hash PIN
   admin dienkripsi dengan AES-GCM. Kunci database dan setiap salinannya hanya untuk
   pemilik.
 - **Dirancang untuk perangkat lemah.** Board 4 GB memakai profil `sbc`: detektor 256
-  piksel, satu thread inference, deteksi tiap frame keempat, kamera 20 FPS.
+  piksel, satu thread inference, deteksi tiap frame keempat, kamera 20 FPS, dan thread
+  ONNX Runtime yang tidur alih-alih berputar di antara frame.
 
 ## Cara kerja
 
 1. Admin membuka ADMIN, memasukkan PIN, lalu mendaftarkan orang dengan lima pose
-   terpandu. Program menyimpan sidik jari numerik wajah, bukan foto.
-2. Pegawai menekan CHECK-IN atau CHECK-OUT. Kamera mulai memindai dan kotak mengikuti
-   setiap wajah di layar.
-3. Saat tepat satu wajah terkonfirmasi, baris absensi ditulis otomatis dan tombol aktif
-   lagi untuk orang berikutnya. Duplikat, check-out terlalu awal, atau foto menampilkan
-   pesan yang jelas tanpa menulis data.
+   terpandu dan diagram kepala bergerak untuk setiap pose. Tidak ada foto yang disimpan.
+2. Kamera memindai terus-menerus dan kotak mengikuti setiap wajah, bahkan sebelum
+   tombol ditekan.
+3. Pegawai menekan CHECK-IN atau CHECK-OUT, lalu kiosk menyiapkan penyimpanan. Saat
+   tepat satu wajah terkonfirmasi, baris ditulis otomatis dan tombol aktif lagi untuk
+   orang berikutnya. Duplikat, check-out terlalu awal, atau foto menampilkan pesan yang
+   jelas tanpa menulis data.
 4. Hasil tampil enam detik saat kamera idle, lalu layar kembali ke keadaan awal.
 
 Dashboard desktop yang dulu ada di proyek ini sudah dihapus. Kiosk adalah satu-satunya
 GUI.
 
-## Instalasi
-
-Anda perlu Python 3.11 sampai 3.14, sekitar 1,2 GB ruang kosong, dan webcam. Linux,
-Windows, dan macOS bisa dipakai, tetapi deployment yang didukung adalah Raspberry Pi OS
-Trixie 64-bit dengan Python 3.13.
+## Mulai cepat
 
 ```bash
-python install.py
+python main.py
 ```
 
-Di Linux gunakan `python3 install.py`. Skrip membuat `.venv`, memasang dependency yang
-dipin, menyiapkan folder, membuat kunci enkripsi, mengunduh model `buffalo_s` sekali,
-dan menjalankan self-check. Aman dijalankan ulang.
+Di Linux, macOS, dan Raspberry Pi gunakan `python3 main.py`.
 
-Batas atas berasal dari ONNX Runtime: build yang dipin menyediakan wheel sampai CPython
-3.14, belum 3.15. Jika `python3` lebih baru, arahkan installer ke interpreter yang
-didukung:
+Jalan pertama memeriksa versi Python dan platform, membuat `.venv`, memasang dependency
+yang dipin (sekitar 200 MB), mengunduh model wajah (sekitar 120 MB, sekali), membuat
+kunci enkripsi, database, dan settings, lalu membuka kiosk. Internet hanya dibutuhkan
+sekali; setelah itu aplikasi terbuka dalam beberapa detik.
+
+`.venv` yang rusak atau disalin dari mesin lain akan diperbaiki atau dibuat ulang.
+`install.py` tetap tersedia untuk setup eksplisit. Satu-satunya paket sistem yang mungkin
+Anda perlukan adalah paket `venv`, lihat di bawah.
+
+## Instalasi per sistem
+
+Anda perlu Python 3.11 sampai 3.14 dan webcam. Python 3.15 belum didukung karena build
+ONNX Runtime yang dipin belum punya wheel-nya; gunakan 3.12 atau 3.13.
+
+### Windows 10 dan 11
+
+Pasang Python 3.12 atau 3.13 dari [python.org](https://www.python.org/downloads/) dan
+centang **Add python.exe to PATH**. Buka PowerShell di folder proyek, lalu:
+
+```powershell
+python main.py
+```
+
+Kalau `python` tidak ditemukan, pakai `py -3.12 main.py`. Izinkan kamera di
+**Settings > Privacy > Camera**. Tidak perlu membuat virtualenv atau membuka terminal
+administrator.
+
+### Linux
+
+Ubuntu dan Debian:
 
 ```bash
-python3.12 install.py
+sudo apt update && sudo apt install python3 python3-venv
+python3 main.py
 ```
+
+Fedora: `sudo dnf install python3`, lalu `python3 main.py`. Kalau `python3 --version`
+menunjukkan 3.15 atau lebih baru, panggil interpreter yang didukung, misalnya
+`python3.12 main.py`.
+
+### macOS
+
+Pasang Python 3.12 atau 3.13 dari [python.org](https://www.python.org/downloads/) atau
+dengan `brew install python@3.13`, lalu jalankan `python3 main.py`. Izinkan akses kamera
+saat macOS meminta. Kalau Homebrew tidak terhubung sebagai `python3`, gunakan
+`python3.13 main.py`.
 
 ### Raspberry Pi 4
 
-Gunakan **Raspberry Pi OS Trixie 64-bit** dan pasang paket venv lebih dulu:
+Gunakan **Raspberry Pi OS Trixie 64-bit**, yang membawa Python 3.13:
 
 ```bash
-sudo apt install python3-venv
-python3 install.py
+sudo apt update && sudo apt install python3-venv
+python3 main.py
 ```
 
-`install.py` menolak ARM 32-bit, Python ARM di bawah 3.12, dan glibc di bawah 2.39,
-karena wheel yang dipin dan PySide6 6.12 membutuhkannya. Board otomatis memilih profil
-`sbc`. Hapus `settings.json` saat memindahkan proyek dari mesin lain, karena ukuran
-detektor di file itu menimpa profil board.
+Board otomatis memakai profil `sbc`. Hapus `settings.json` saat memindahkan proyek dari
+mesin lain. Aktifkan network time atau pasang RTC, gunakan power supply dan pendingin
+yang baik, dan utamakan SSD USB untuk database.
 
-Pi tidak punya jam dengan baterai. Aktifkan network time atau pasang RTC sebelum memakai
-aturan absensi; jika tidak, pemadaman listrik membuat jam salah. Gunakan power supply
-yang baik dan pendingin aktif. SSD USB lebih aman untuk database daripada kartu microSD.
+Agar jalan saat login, salin `deploy/faceid-kiosk.service` ke `~/.config/systemd/user/`,
+perbaiki dua path di dalamnya, lalu jalankan
+`systemctl --user enable --now faceid-kiosk.service`.
 
-Untuk menjalankan kiosk saat login, salin `deploy/faceid-kiosk.service` ke
-`~/.config/systemd/user/`, perbaiki dua path di dalamnya, lalu jalankan:
+### Kalau setup berhenti
 
-```bash
-systemctl --user enable --now faceid-kiosk.service
-```
+| Gejala | Yang dilakukan |
+| --- | --- |
+| `python` tidak ditemukan | Pasang Python, atau gunakan `py -3.12 main.py` di Windows |
+| Python 3.15 atau lebih baru | Jalankan `python3.12 main.py` atau interpreter didukung lain |
+| `No module named venv` | Debian/Ubuntu/Pi: `sudo apt install python3-venv` |
+| Unduhan gagal | Periksa jaringan, lalu jalankan `python main.py` lagi |
+| Kamera tidak terbuka | Tutup aplikasi kamera lain dan periksa izin kamera OS |
 
 ## Menjalankan
 
@@ -115,10 +153,10 @@ python main.py
 ```
 
 `python main.py kiosk` adalah perintah yang sama. Layar mulai dengan kedua tombol siap.
-Tekan CHECK-IN, berdiri di depan kamera, dan tunggu penyimpanan otomatis. Layar
-menampilkan langkah saat ini, jumlah wajah yang terlihat, progres pencocokan, dan alasan
-tepat saat penyimpanan ditolak. Tekan BATAL untuk menghentikan pemindaian; mode yang
-aktif batal sendiri setelah 30 detik agar tidak siap untuk orang yang salah.
+Tekan CHECK-IN, berdiri di depan kamera, dan tunggu penyimpanan otomatis. Hijau berarti
+tersimpan, kuning berarti peringatan atau duplikat, dan merah berarti ditolak. Layar
+menampilkan wajah yang terlihat, progres pencocokan, dan alasan yang jelas. Tekan BATAL
+untuk berhenti; mode aktif batal sendiri setelah 30 detik agar tidak siap untuk orang salah.
 
 Pertama kali admin menekan ADMIN, layar meminta PIN enam digit. Anda bisa menyiapkannya
 sebelum menjalankan:
@@ -137,9 +175,12 @@ Lupa PIN:
 python main.py admin-pin --reset
 ```
 
-Menu admin punya empat tindakan: daftar hadir hari ini, input manual, registrasi wajah,
-dan keluar dari menu. Daftar dapat mengekspor bulan terpilih ke CSV dan menghapus baris
-yang salah; keduanya masuk audit.
+Menu admin mencakup daftar hadir, input manual, registrasi wajah, bahasa, dan keluar.
+Klik satu baris untuk menyorotnya, lalu Edit baris. Pakai Ctrl+klik, Shift+klik, atau
+Pilih semua untuk menandai beberapa baris, lalu Hapus N baris menghapusnya sekaligus.
+Klik dua kali membuka editor. Ekspor, edit, dan hapus semuanya masuk audit.
+Ganti bahasa dari ADMIN > Ganti bahasa / Language. Daftar dapat mengekspor CSV dan
+menghapus baris yang salah; keduanya masuk audit.
 
 ### Perintah perawatan
 

@@ -52,6 +52,18 @@ CSV_COLUMNS = (
     "source",
 )
 
+# Excel and LibreOffice execute a cell that starts with one of these characters.
+# A name or note is entered by an administrator, but the CSV is opened by someone
+# else, so the export must not hand a spreadsheet an executable formula.
+FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def csv_safe(value: object) -> object:
+    """Neutralise a cell a spreadsheet would treat as a formula."""
+    if isinstance(value, str) and value.startswith(FORMULA_PREFIXES):
+        return "'" + value
+    return value
+
 
 class AttendanceOutcome(StrEnum):
     """Machine-readable result of an explicit kiosk or admin action."""
@@ -363,7 +375,8 @@ class AttendanceService:
             writer.writerow(CSV_COLUMNS)
             for entry in entries:
                 writer.writerow(
-                    [
+                    csv_safe(value)
+                    for value in (
                         entry.work_date,
                         entry.employee_id,
                         entry.full_name,
@@ -375,7 +388,7 @@ class AttendanceService:
                         entry.note,
                         int(entry.checkout_override),
                         entry.source,
-                    ]
+                    )
                 )
         return target
 

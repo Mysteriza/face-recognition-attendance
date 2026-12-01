@@ -1,12 +1,18 @@
-"""Neutral graphite palette for the kiosk screen.
+"""Graphite palette with one green action colour for the kiosk.
 
 Why these choices: graphite greys keep the screen quiet in a doorway and survive the
-washed-out viewing angle of a cheap touch panel; one light grey primary action marks
-check-in, the frequent action; green, amber, and red appear only as state, never as
-decoration. No gradients, glow, or colour wash.
+washed-out viewing angle of a cheap touch panel. A single muted green marks the action
+that should be pressed; amber and red stay reserved for warnings and refusals. Buttons
+come in one 44-pixel tool size, one 56-pixel menu size, and one 72-pixel kiosk size, so
+nothing in a dialog is larger than its neighbour. No gradients, glow, or colour wash.
 """
 
 from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from PySide6.QtWidgets import QPushButton
 
 BACKGROUND = "#121212"
 SURFACE = "#1e1e1e"
@@ -14,11 +20,14 @@ SURFACE_RAISED = "#262626"
 BORDER = "#3a3a3a"
 TEXT = "#f1f1f1"
 MUTED = "#b5b5b5"
-ACCENT = "#e6e6e6"
-ACCENT_TEXT = "#171717"
-WARNING = "#e0b36a"
-DANGER = "#e69a9a"
-SUCCESS = "#9ac7a6"
+BORDER_STRONG = "#4a4a4a"
+ACCENT = "#2f7a5c"
+ACCENT_HOVER = "#33805f"
+ACCENT_PRESSED = "#27664e"
+ACCENT_TEXT = "#ffffff"
+WARNING = "#f0b95a"
+DANGER = "#ef7a7a"
+SUCCESS = "#5fd39a"
 
 KIOSK_STYLE = f"""
 QWidget#KioskRoot {{
@@ -38,11 +47,11 @@ QLabel#KioskClock {{
     color: {MUTED};
 }}
 QLabel#KioskStatus {{
-    font-size: 22px;
-    font-weight: 600;
+    font-size: 30px;
+    font-weight: 700;
 }}
 QLabel#KioskDetail {{
-    font-size: 15px;
+    font-size: 18px;
     color: {MUTED};
 }}
 QLabel#KioskFooter {{
@@ -55,11 +64,21 @@ QFrame#VideoFrame {{
     border-radius: 10px;
 }}
 QPushButton {{
-    min-height: 64px;
+    min-height: 44px;
+    max-height: 44px;
+    min-width: 96px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    font-size: 15px;
+    font-weight: 600;
+    padding: 0 18px;
+}}
+QPushButton#CheckInButton, QPushButton#CheckOutButton {{
+    min-height: 72px;
+    max-height: 72px;
     border-radius: 10px;
-    font-size: 19px;
+    font-size: 22px;
     font-weight: 800;
-    padding: 10px 22px;
 }}
 QPushButton#CheckInButton {{
     background: {ACCENT};
@@ -67,15 +86,17 @@ QPushButton#CheckInButton {{
     border: 2px solid {ACCENT};
 }}
 QPushButton#CheckInButton:hover {{
-    background: #f4f4f4;
+    background: {ACCENT_HOVER};
+    border-color: {ACCENT_HOVER};
 }}
 QPushButton#CheckInButton:pressed {{
-    background: #cfcfcf;
+    background: {ACCENT_PRESSED};
+    border-color: {ACCENT_PRESSED};
 }}
 QPushButton#CheckInButton:disabled {{
-    background: #2a2a2a;
-    color: #6b6b6b;
-    border-color: #2a2a2a;
+    background: #26302b;
+    color: #7f8c85;
+    border-color: #26302b;
 }}
 QPushButton#CheckOutButton {{
     background: {SURFACE_RAISED};
@@ -83,13 +104,14 @@ QPushButton#CheckOutButton {{
     border: 2px solid {BORDER};
 }}
 QPushButton#CheckOutButton:hover {{
-    background: #303030;
+    background: #313131;
+    border-color: {BORDER_STRONG};
 }}
 QPushButton#CheckOutButton:pressed {{
     background: #1a1a1a;
 }}
 QPushButton#CheckOutButton:disabled {{
-    background: #1b1b1b;
+    background: #1a1a1a;
     color: #6b6b6b;
     border-color: #2a2a2a;
 }}
@@ -97,72 +119,96 @@ QPushButton#AdminButton {{
     background: transparent;
     color: {MUTED};
     border: 1px solid {BORDER};
-    min-height: 48px;
-    font-size: 15px;
-    font-weight: 600;
-    padding: 8px 18px;
+    font-size: 14px;
 }}
 QPushButton#AdminButton:hover {{
     color: {TEXT};
-    border-color: {MUTED};
+    border-color: {BORDER_STRONG};
+    background: {SURFACE};
+}}
+QPushButton#MenuButton, QPushButton#MenuButtonActive {{
+    min-height: 56px;
+    max-height: 56px;
+    background: {SURFACE_RAISED};
+    color: {TEXT};
+    border: 1px solid {BORDER};
+    font-size: 16px;
+    font-weight: 700;
+}}
+QPushButton#MenuButton:hover {{
+    background: #303030;
+    border-color: {ACCENT};
+}}
+QPushButton#MenuButtonActive {{
+    background: {ACCENT};
+    border-color: {ACCENT};
+    color: {ACCENT_TEXT};
+}}
+QPushButton#MenuButtonActive:hover {{
+    background: {ACCENT_HOVER};
+    border-color: {ACCENT_HOVER};
 }}
 QPushButton#PinKey {{
+    min-height: 56px;
+    max-height: 56px;
     background: {SURFACE};
     color: {TEXT};
     border: 1px solid {BORDER};
-    min-height: 56px;
-    font-size: 20px;
+    font-size: 22px;
     font-weight: 700;
 }}
 QPushButton#PinKey:hover {{
     background: {SURFACE_RAISED};
-}}
-QPushButton#DangerButton {{
-    background: #3a2222;
-    color: {DANGER};
-    border: 1px solid #6b3a3a;
+    border-color: {BORDER_STRONG};
 }}
 QPushButton#ToolButton {{
     background: {SURFACE};
     color: {TEXT};
     border: 1px solid {BORDER};
-    min-height: 40px;
-    font-size: 14px;
-    font-weight: 600;
-    padding: 4px 14px;
 }}
 QPushButton#ToolButton:hover {{
     background: {SURFACE_RAISED};
+    border-color: {BORDER_STRONG};
 }}
 QPushButton#ToolPrimary {{
     background: {ACCENT};
     color: {ACCENT_TEXT};
     border: 1px solid {ACCENT};
-    min-height: 40px;
-    font-size: 14px;
     font-weight: 700;
-    padding: 4px 16px;
+}}
+QPushButton#ToolPrimary:hover {{
+    background: {ACCENT_HOVER};
+    border-color: {ACCENT_HOVER};
+}}
+QPushButton#ToolPrimary:pressed {{
+    background: {ACCENT_PRESSED};
+    border-color: {ACCENT_PRESSED};
+}}
+QPushButton#ToolPrimary:disabled {{
+    background: #26302b;
+    color: #7f8c85;
+    border-color: #26302b;
 }}
 QPushButton#ToolDanger {{
-    background: #3a2222;
+    background: #352224;
     color: {DANGER};
     border: 1px solid #6b3a3a;
-    min-height: 40px;
-    font-size: 14px;
-    font-weight: 600;
-    padding: 4px 14px;
 }}
 QPushButton#ToolDanger:hover {{
-    background: #4a2a2a;
+    background: #452a2d;
+    border-color: #8a474d;
 }}
-QPushButton#CheckInButton:focus {{
-    border: 3px solid {ACCENT_TEXT};
+QPushButton#ToolDanger:disabled {{
+    background: #241a1b;
+    color: #7a5a5a;
+    border-color: #3a2a2a;
 }}
-QPushButton#CheckOutButton:focus, QPushButton#AdminButton:focus, QPushButton#PinKey:focus {{
-    border: 2px solid {TEXT};
-}}
-QPushButton:focus {{
-    border: 2px solid {TEXT};
+QPushButton#ToolButton:focus, QPushButton#ToolPrimary:focus,
+QPushButton#ToolDanger:focus, QPushButton#MenuButton:focus,
+QPushButton#MenuButtonActive:focus, QPushButton#AdminButton:focus,
+QPushButton#PinKey:focus, QPushButton#CheckInButton:focus,
+QPushButton#CheckOutButton:focus {{
+    border-color: {TEXT};
 }}
 QDialog {{
     background: {BACKGROUND};
@@ -178,6 +224,11 @@ QLineEdit, QComboBox, QDateEdit, QTimeEdit {{
 }}
 QLineEdit:focus, QComboBox:focus, QDateEdit:focus, QTimeEdit:focus {{
     border: 2px solid {TEXT};
+}}
+QLineEdit:disabled, QComboBox:disabled, QDateEdit:disabled, QTimeEdit:disabled {{
+    background: {BACKGROUND};
+    color: #8a8a8a;
+    border-color: #2f2f2f;
 }}
 QCheckBox {{
     color: {TEXT};
@@ -200,11 +251,17 @@ QTableWidget {{
     color: {TEXT};
     gridline-color: {BORDER};
     border: 1px solid {BORDER};
-    selection-background-color: {SURFACE_RAISED};
-    selection-color: {TEXT};
+    selection-background-color: #2c5a47;
+    selection-color: #ffffff;
 }}
 QTableWidget::item {{
     padding: 5px;
+}}
+QTableWidget::item:selected {{
+    background: #2c5a47;
+    color: #ffffff;
+    border-top: 2px solid {SUCCESS};
+    border-bottom: 2px solid {SUCCESS};
 }}
 QHeaderView::section {{
     background: {SURFACE_RAISED};
@@ -241,3 +298,26 @@ QScrollBar::handle:vertical, QScrollBar::handle:horizontal {{
     min-width: 24px;
 }}
 """
+
+
+def tone_colour(tone: str) -> str:
+    """Semantic colour for success, warning, danger, or neutral text."""
+    return {
+        "success": SUCCESS,
+        "warning": WARNING,
+        "danger": DANGER,
+    }.get(tone, TEXT)
+
+
+def equalise(*buttons: QPushButton) -> None:
+    """Give a footer pair the same width so neither looks secondary by size."""
+    width = max((button.sizeHint().width() for button in buttons), default=0)
+    for button in buttons:
+        button.setMinimumWidth(width)
+
+
+def apply_tone(label: object, tone: str) -> None:
+    """Colour a QLabel without rebuilding its stylesheet from scratch."""
+    setter = getattr(label, "setStyleSheet", None)
+    if callable(setter):
+        setter(f"color: {tone_colour(tone)};")

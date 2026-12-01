@@ -235,6 +235,7 @@ class InferenceThread(threading.Thread):
         self._stop_event = threading.Event()
         self._mode = Mode.IDLE
         self._mode_lock = threading.Lock()
+        self._recognition_lock = threading.Lock()
         self._recognition: FrameProcessor | None = None
         self._registration: RegistrationProcessor | None = None
         self._rate = RateCounter()
@@ -256,8 +257,15 @@ class InferenceThread(threading.Thread):
         with self._mode_lock:
             return self._mode
 
-    def set_recognition_session(self, session: FrameProcessor | None) -> None:
-        self._recognition = session
+    def set_recognition_session(
+        self, session: FrameProcessor | None, *, reset: bool = False
+    ) -> None:
+        with self._recognition_lock:
+            if reset and session is not None:
+                resetter = getattr(session, "reset", None)
+                if callable(resetter):
+                    resetter()
+            self._recognition = session
 
     def set_registration_session(self, session: RegistrationProcessor | None) -> None:
         self._registration = session
@@ -300,14 +308,17 @@ class InferenceThread(threading.Thread):
             self._sink.set(output)
 
     def _dispatch(self, frame: Frame, mode: Mode, started: float) -> PipelineOutput:
-        if mode is Mode.RECOGNIZE and self._recognition is not None:
-            result = self._recognition.process(frame.image)
-            return PipelineOutput(
-                frame=frame,
-                mode=mode,
-                recognition=result,
-                inference_ms=(time.perf_counter() - started) * 1000.0,
-            )
+        if mode is Mode.RECOGNIZE:
+            with self._recognition_lock:
+                session = self._recognition
+                result = session.process(frame.image) if session is not None else None
+            if result is not None:
+                return PipelineOutput(
+                    frame=frame,
+                    mode=mode,
+                    recognition=result,
+                    inference_ms=(time.perf_counter() - started) * 1000.0,
+                )
 
         if mode is Mode.REGISTER and self._registration is not None:
             attempt = self._registration.submit_frame(frame.image)
@@ -365,8 +376,10 @@ class RecognitionPipeline:
     def set_mode(self, mode: Mode) -> None:
         self._inference.set_mode(mode)
 
-    def set_recognition_session(self, session: FrameProcessor | None) -> None:
-        self._inference.set_recognition_session(session)
+    def set_recognition_session(
+        self, session: FrameProcessor | None, *, reset: bool = False
+    ) -> None:
+        self._inference.set_recognition_session(session, reset=reset)
 
     def begin_registration(self, session: RegistrationProcessor) -> None:
         self._inference.set_registration_session(session)

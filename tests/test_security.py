@@ -135,6 +135,10 @@ class ConfigGuardTests(unittest.TestCase):
         with self.assertRaises(ConfigError):
             build_config({"ui": {"window_title": ""}})
 
+    def test_ui_language_is_limited_to_shipped_catalogues(self) -> None:
+        with self.assertRaises(ConfigError):
+            build_config({"ui": {"language": "fr"}})
+
     def test_registration_sample_count_is_bounded(self) -> None:
         with self.assertRaises(ConfigError):
             build_config({"registration": {"samples": 50}})

@@ -397,6 +397,11 @@ class FaceDetector:
         options.execution_mode = onnxruntime.ExecutionMode.ORT_SEQUENTIAL
         if execution_providers.needs_serial_execution(providers):
             options.enable_mem_pattern = False
+        if not execution_providers.is_gpu(providers):
+            # Spinning worker threads keep all cores hot between frames. A kiosk
+            # waits seconds between faces, so yielding is cheaper than a few
+            # microseconds of wake-up latency on a passively cooled board.
+            options.add_session_config_entry("session.intra_op.allow_spinning", "0")
         logger.info(
             "ONNX Runtime: %s, graph_optimization=%s, intra_op=%s, inter_op=%s",
             execution_providers.describe(providers),

@@ -175,7 +175,7 @@ class CameraConfig:
     index: int = 0
     width: int = 640
     height: int = 480
-    requested_fps: int = 60
+    requested_fps: int = 30
     backend: str = "auto"
     warmup_frames: int = 3
     read_timeout_seconds: float = 3.0
@@ -188,7 +188,7 @@ class CameraConfig:
             index=_get_int(data, "index", 0, path, minimum=0, maximum=16),
             width=_get_int(data, "width", 640, path, minimum=160, maximum=7680),
             height=_get_int(data, "height", 480, path, minimum=120, maximum=4320),
-            requested_fps=_get_int(data, "requested_fps", 60, path, minimum=1, maximum=240),
+            requested_fps=_get_int(data, "requested_fps", 30, path, minimum=1, maximum=240),
             backend=_get_str(
                 data, "backend", "auto", path, choices=("auto", "dshow", "msmf", "v4l2", "any")
             ),
@@ -329,7 +329,7 @@ class RecognitionConfig:
 @dataclass(frozen=True)
 class RegistrationConfig:
     samples: int = 5
-    capture_interval_seconds: float = 0.4
+    capture_interval_seconds: float = 0.2
     min_sample_consistency: float = 0.50
     duplicate_similarity_threshold: float = 0.60
     frontal_yaw_tolerance: float = 0.10
@@ -345,7 +345,7 @@ class RegistrationConfig:
         return cls(
             samples=_get_int(data, "samples", 5, path, minimum=1, maximum=5),
             capture_interval_seconds=_get_float(
-                data, "capture_interval_seconds", 0.4, path, minimum=0.0, maximum=30.0
+                data, "capture_interval_seconds", 0.2, path, minimum=0.0, maximum=30.0
             ),
             min_sample_consistency=_get_float(
                 data, "min_sample_consistency", 0.50, path, minimum=-1.0, maximum=1.0
@@ -483,10 +483,14 @@ class AttendanceConfig:
 @dataclass(frozen=True)
 class UiConfig:
     window_title: str = "Face ID"
+    language: str = "id"
 
     @classmethod
     def from_mapping(cls, data: Mapping[str, Any]) -> UiConfig:
-        return cls(window_title=_get_str(data, "window_title", "Face ID", "ui"))
+        return cls(
+            window_title=_get_str(data, "window_title", "Face ID", "ui"),
+            language=_get_str(data, "language", "id", "ui", choices=("id", "en")),
+        )
 
     def to_mapping(self) -> dict[str, Any]:
         return dataclasses.asdict(self)

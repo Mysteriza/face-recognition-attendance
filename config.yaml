@@ -69,7 +69,7 @@ recognition:
 registration:
   # Five staged poses: frontal, turn left, turn right, tilt, closer.
   samples: 5
-  capture_interval_seconds: 0.4
+  capture_interval_seconds: 0.2
   # Minimum similarity between a new sample and the samples already collected.
   min_sample_consistency: 0.50
   # Refuse to register a face that already belongs to another identity.
@@ -124,6 +124,8 @@ attendance:
 
 ui:
   window_title: Face ID
+  # id | en
+  language: id
 
 liveness:
   # Presentation check: real 3D face versus a photo or a screen.
