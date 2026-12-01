@@ -52,9 +52,17 @@ installation, the program does not use the network at all.
 
 ## Install
 
-You need Python 3.11 or newer, about 1.2 GB of free disk, and a webcam. Windows 10 or
+You need Python 3.11 to 3.14, about 1.2 GB of free disk, and a webcam. Windows 10 or
 newer, Linux, and macOS all work. A graphics card is optional: if your computer has one,
 the program uses it and falls back to the processor when it cannot.
+
+The upper bound is set by ONNX Runtime: the pinned build publishes wheels for CPython
+3.10 to 3.14, not 3.15 yet. If `python3` on your machine is newer, point the installer at
+a supported interpreter:
+
+```bash
+python3.12 install.py
+```
 
 One command from the project folder:
 
